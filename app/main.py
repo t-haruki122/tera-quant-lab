@@ -22,6 +22,7 @@ from app.middleware import InternalErrorMiddleware, RequestIDFilter, RequestMidd
 from app.routers import api_tokens, forex, jquants, market, stats, stock, symbols, user
 from app.services.cache_warmer import warm_cache_periodically
 from app.services.jquants_sync import sync_jquants_periodically
+from app.services.portfolio_snapshot_service import capture_periodically
 from app.services.symbol_directory import initialize_symbol_directory
 from app.stats import stats as app_stats
 
@@ -88,6 +89,7 @@ async def lifespan(app: FastAPI):
         warm_task = asyncio.create_task(warm_cache_periodically(
             settings.cache_warm_interval_minutes, settings.cache_warm_concurrency,
         ))
+    snapshot_task = asyncio.create_task(capture_periodically(settings)) if settings.portfolio_snapshots_enabled else None
     logger.info("Application startup completed")
     try:
         async with serve_mcp(app, settings):
@@ -95,6 +97,10 @@ async def lifespan(app: FastAPI):
     finally:
         flush_task.cancel()
         symbol_task.cancel()
+        if snapshot_task is not None:
+            snapshot_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await snapshot_task
         if jquants_task is not None:
             jquants_task.cancel()
             with suppress(asyncio.CancelledError):

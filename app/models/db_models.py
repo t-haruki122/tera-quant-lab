@@ -227,6 +227,20 @@ class UserList(Base):
     )
 
 
+class PortfolioSnapshot(Base):
+    __tablename__ = "portfolio_snapshots"
+
+    list_id: Mapped[int] = mapped_column(ForeignKey("user_lists.id", ondelete="CASCADE"), primary_key=True)
+    date: Mapped[UTCDate] = mapped_column(Date, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    total_value_jpy: Mapped[float] = mapped_column(Float)
+    cash_jpy: Mapped[int] = mapped_column(BigInteger)
+    holdings: Mapped[dict] = mapped_column(JSON)
+    usd_jpy: Mapped[float | None] = mapped_column(Float)
+    provisional: Mapped[bool] = mapped_column(Boolean)
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+
+
 class UserListItem(SymbolMixin, Base):
     """リスト内の銘柄アイテム"""
     __tablename__ = "user_list_items"

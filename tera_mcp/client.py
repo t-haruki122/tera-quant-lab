@@ -19,7 +19,7 @@ type JSONObject = dict[str, Any]
 
 class ToolClient(Protocol):
     async def get(self, path: str, *, params: dict[str, str] | None = None) -> JSONObject: ...
-    async def get_user(self, suffix: str) -> JSONObject: ...
+    async def get_user(self, suffix: str, *, params: dict[str, str] | None = None) -> JSONObject: ...
 
 
 _GET_PATHS = re.compile(
@@ -31,7 +31,7 @@ _GET_PATHS = re.compile(
     r"|/symbols/search"
     r"|/jquants/status"
     r"|/user/me"
-    r"|/user/[1-9][0-9]*/lists(?:/[1-9][0-9]*/summary)?"
+    r"|/user/[1-9][0-9]*/lists(?:/[1-9][0-9]*/(?:summary|risk|history))?"
 )
 
 
@@ -170,11 +170,11 @@ class TQLClient:
         token = self._request_identity().token if self._request_identity else self._settings.api_token
         return self._read_json(await self._send("GET", path, params=params, token=token), token)
 
-    async def get_user(self, suffix: str) -> JSONObject:
+    async def get_user(self, suffix: str, *, params: dict[str, str] | None = None) -> JSONObject:
         login = await self._authenticate()
-        response = await self._send("GET", f"/user/{login.user_id}{suffix}", token=login.token)
+        response = await self._send("GET", f"/user/{login.user_id}{suffix}", params=params, token=login.token)
         if response.status_code == 401 and self._request_identity is None and not self._settings.api_token:
             fresh = await self._authenticate(rejected=login)
-            response = await self._send("GET", f"/user/{fresh.user_id}{suffix}", token=fresh.token)
+            response = await self._send("GET", f"/user/{fresh.user_id}{suffix}", params=params, token=fresh.token)
             return self._read_json(response, fresh.token, login.token)
         return self._read_json(response, login.token)

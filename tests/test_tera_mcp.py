@@ -24,6 +24,7 @@ TOOL_NAMES = {
     "get_price_history", "get_news", "get_exchange_rate",
     "search_symbols", "get_market_overview", "get_jp_financials",
     "get_peer_comparison", "get_valuation_history",
+    "get_portfolio_risk", "get_portfolio_history",
 }
 
 
@@ -48,6 +49,56 @@ async def call(server, name, **arguments):
     result = await server.call_tool(name, arguments)
     assert result.structured_content is not None
     return result.structured_content
+
+
+def test_portfolio_reads_are_allowlisted_and_bounded_for_stdio():
+    data_note = "1306.T：異常値を1件除外しました（株価データの不整合の可能性）。"
+
+    def risk_reply(request):
+        assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+        assert request.url.params["period"] == "3y"
+        return httpx.Response(200, json={
+            "metrics": {"volatility_pct": 12}, "stress": [{"label": "円高10%"}],
+            "holdings": [{
+                "symbol": "FUND-03317172", "data_source": "代替指標: 1306.T",
+                "excluded_price_points": 1, "data_notes": [data_note],
+            }] + [{"symbol": f"S{i}", "data_source": "実データ"} for i in range(34)],
+            "notes": ["観測値"] * 30,
+            "correlation": {"symbols": ["A", "B", "C"],
+                            "values": [[1, None, -0.8], [None, 1, 0.3], [-0.8, 0.3, 1]], "omitted_count": 20},
+        })
+
+    def history_reply(request):
+        assert request.url.params["days"] == "365"
+        return httpx.Response(200, json={"history": [{"total_value_jpy": index} for index in range(365)]})
+
+    async def scenario():
+        api, requests = mock_client({
+            ("GET", "/user/me"): {"id": 42},
+            ("GET", "/user/42/lists"): {"default_list_id": 7},
+            ("GET", "/user/42/lists/7/risk"): risk_reply,
+            ("GET", "/user/42/lists/7/history"): history_reply,
+        }, Settings(api_token=TOKEN))
+        async with api:
+            server = create_server(api)
+            risk = await call(server, "get_portfolio_risk", period="3y")
+            assert risk["metrics"]["volatility_pct"] == 12 and risk["stress"]
+            assert risk["holdings"][0]["excluded_price_points"] == 1
+            assert risk["holdings"][0]["data_notes"] == [data_note]
+            assert risk["top_correlations"] == [
+                {"symbols": ["A", "C"], "correlation": -0.8},
+                {"symbols": ["B", "C"], "correlation": 0.3},
+            ]
+            assert risk["holdings_omitted_count"] == risk["notes_omitted_count"] == 5
+            assert risk["correlation_omitted_count"] == 20
+            history = await call(server, "get_portfolio_history", list_id=7)
+            assert len(history["history"]) == 120 and history["point_count"] == 365
+            assert history["history"][0]["total_value_jpy"] == 0 and history["history"][-1]["total_value_jpy"] == 364
+            with pytest.raises(ToolError, match="許可"):
+                await api.get_user("/lists/7/cash")
+        assert requests[-2:] == [("GET", "/user/42/lists/7/risk"), ("GET", "/user/42/lists/7/history")]
+
+    asyncio.run(scenario())
 
 
 def test_stdio_api_token_takes_precedence_and_does_not_log_in(monkeypatch):
@@ -423,7 +474,7 @@ def test_mcp_protocol_tool_metadata_and_call():
                 assert tool.annotations is not None
                 assert tool.annotations.read_only_hint is True
                 assert tool.annotations.idempotent_hint is True
-                assert tool.annotations.open_world_hint is (tool.name != "list_watchlists")
+                assert tool.annotations.open_world_hint is (tool.name not in {"list_watchlists", "get_portfolio_history"})
             assert "読み取り専用" in (mcp.session.instructions or "")
             result = await mcp.call_tool("get_exchange_rate", {})
             assert not result.is_error and result.structured_content == payload

@@ -539,6 +539,22 @@
         </section>
 
         <section class="watchlist-portfolio hidden" id="watchlist-portfolio" aria-label="保有資産の集計"></section>
+        <details class="portfolio-risk hidden" id="portfolio-risk">
+            <summary><h2>リスク分析</h2></summary>
+            <div class="portfolio-risk-body">
+                <div class="portfolio-risk-period" role="group" aria-label="リスク分析の期間">
+                    <button class="account-action" id="portfolio-risk-1y" type="button" aria-pressed="true">1年</button>
+                    <button class="account-action" id="portfolio-risk-3y" type="button" aria-pressed="false">3年</button>
+                </div>
+                <p id="portfolio-risk-status" class="text-muted" role="status"></p>
+                <div id="portfolio-risk-results"></div>
+                <section aria-labelledby="portfolio-history-heading">
+                    <h3 id="portfolio-history-heading">評価額の推移</h3>
+                    <div id="portfolio-history-content"></div>
+                </section>
+                <p class="portfolio-risk-note">過去の値動きに基づく参考値です。将来の結果を示すものではありません。</p>
+            </div>
+        </details>
         <p class="text-muted hidden" id="watchlist-fund-source">データ: 三菱UFJアセットマネジメント 投信情報API</p>
 
         <!-- リストが空の場合 -->

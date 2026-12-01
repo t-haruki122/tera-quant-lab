@@ -8,6 +8,7 @@ import { createActionModal } from './action-modal.js';
 import { createDialog } from './dialog.js';
 import { showToast, formatCurrency, formatLargeNumber, escapeHtml, escapeAttr, oldestStaleData, formatNewsDate } from './utils.js';
 import { getMarketCapCategory, getMixIndexRating, getRatingSymbol } from './detail.js';
+import { bindRiskSection, hasPortfolioHolding, refreshPortfolioHistory, updateRiskSection } from './portfolio-risk.js';
 import { DEFAULT_PERIOD, isFundSymbol, normalizeLookupSymbol, serializeRoute } from './router.js';
 import { MIX_INDEX_HELP } from './valuation.js';
 
@@ -104,7 +105,7 @@ export async function loadDefaultList(preferredId) {
 function listContext(user, id) {
     const controller = new AbortController();
     const context = {
-        user, id, controller, summary: `${listRoot(user)}/${encodeURIComponent(id)}/summary?cached=true`,
+        user, id, controller, summary: `${listRoot(user)}/${encodeURIComponent(id)}/summary`,
         current: () => activeList === context && state.currentUser === user,
         valuationRequest: 0,
         refreshing: 0,
@@ -130,7 +131,7 @@ export async function selectWatchlist(id) {
     renderCash();
 
     try {
-        const data = await fetchAPI(context.summary, { cache: 'no-store', signal: context.controller.signal });
+        const data = await fetchAPI(`${context.summary}?cached=true`, { cache: 'no-store', signal: context.controller.signal });
         if (!context.current()) return;
         state.listItems = data.items.map(item => ({ ...item, loadError: item.error ?? null }));
         context.ready = true;
@@ -144,9 +145,9 @@ export async function selectWatchlist(id) {
     }
 }
 
-async function refreshValuation(context) {
+async function refreshValuation(context, { full = false } = {}) {
     const request = ++context.valuationRequest;
-    const data = await fetchAPI(context.summary, { cache: 'no-store', signal: context.controller.signal });
+    const data = await fetchAPI(`${context.summary}?cached=${!full}`, { cache: 'no-store', signal: context.controller.signal });
     if (!context.current() || request !== context.valuationRequest) return;
     const values = new Map(data.items.map(item => [item.symbol, item]));
     for (const item of state.listItems) {
@@ -158,9 +159,10 @@ async function refreshValuation(context) {
     }
     state.listPortfolio = data.portfolio ?? null;
     renderListTable();
+    if (full) refreshPortfolioHistory(context.user, context.id);
 }
 
-const updateValuation = context => refreshValuation(context).catch(error => {
+const updateValuation = (context, options) => refreshValuation(context, options).catch(error => {
     if (context.current()) setListError(error.message);
 });
 
@@ -205,7 +207,7 @@ async function refreshMarket(context, { fxOnly = false } = {}) {
         }
     }
     refreshFX();
-    if (!queue.length && !fxRefresh) return;
+    if (!queue.length && !fxRefresh && !state.listItems.some(hasPortfolioHolding)) return;
     context.refreshing++;
     showRefreshStatus('更新中…');
 
@@ -229,7 +231,7 @@ async function refreshMarket(context, { fxOnly = false } = {}) {
     clearTimeout(timer);
     if (!context.current()) return;
     await intermediate;
-    await updateValuation(context);
+    await updateValuation(context, { full: state.listItems.some(hasPortfolioHolding) });
     if (--context.refreshing === 0 && context.current()) showRefreshStatus();
 }
 
@@ -407,6 +409,7 @@ async function removeFromList(symbol) {
         }
         if (!context.current()) return;
     }
+    const removedHolding = state.listItems.some(item => item.symbol === symbol && hasPortfolioHolding(item));
     state.listItems = state.listItems.filter(item => item.symbol !== symbol);
     amountEdits.delete(symbol);
     state.pendingDeleteSymbol = null;
@@ -414,7 +417,9 @@ async function removeFromList(symbol) {
     state.pendingDeleteTimer = null;
     renderListTable();
     document.dispatchEvent(new Event('watchlistchange'));
-    if (context?.current()) void updateValuation(context);
+    if (context?.current()) {
+        void updateValuation(context, { full: removedHolding && state.listItems.some(hasPortfolioHolding) });
+    }
 }
 
 export function requestRemoveFromList(symbol) {
@@ -604,6 +609,7 @@ function updateTableRows(tbody, markup) {
 
 export function renderListTable() {
     renderPortfolio();
+    updateRiskSection(state.currentUser, state.currentListId, state.listItems, state.listCash);
     renderCash();
     byId('watchlist-fund-source').classList.toggle('hidden', !state.listItems.some(item => isFundSymbol(item.symbol)));
     const empty = !state.listItems.length;
@@ -694,7 +700,7 @@ async function persistAmount(key, edit) {
         renderListTable();
         const current = activeList;
         void updateValuation(current).then(() => {
-            if (current.current() && !cash && edit.saved != null) void refreshMarket(current, { fxOnly: true });
+            if (current.current() && state.listItems.some(hasPortfolioHolding)) void refreshMarket(current, { fxOnly: true });
         });
     } catch (error) {
         if (!live() || edit.queued || edit.draft !== draft) return;
@@ -759,6 +765,7 @@ function bindAmountEditor(container, keyFor) {
 }
 
 export function bindListEvents() {
+    bindRiskSection();
     watchlistModal.bind();
     byId('watchlist-select')?.addEventListener('change', e => {
         const list = state.watchlists.find(entry => String(entry.id) === e.target.value);

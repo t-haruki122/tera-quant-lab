@@ -28,6 +28,7 @@ MARKET_PRICES = {
     "^N225": 38_500, "1306.T": 2_700, "^GSPC": 5_800, "^DJI": 42_000, "^IXIC": 18_000,
     "JPY=X": 150, "EURJPY=X": 163, "GC=F": 2_700, "CL=F": 70, "^TNX": 4.25, "^VIX": 18, "BTC-USD": 95_000,
 }
+PROXY_PRICES = {"ACWI": 115, "SPY": 580}
 
 
 def description(symbol):
@@ -36,6 +37,8 @@ def description(symbol):
         return name, currency, price
     if symbol in BY_SYMBOL:
         return BY_SYMBOL[symbol].name, BY_SYMBOL[symbol].currency, MARKET_PRICES[symbol]
+    if symbol in PROXY_PRICES:
+        return symbol, "USD", PROXY_PRICES[symbol]
     raise SymbolNotFoundError(symbol)
 
 

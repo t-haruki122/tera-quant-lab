@@ -57,7 +57,7 @@ test('watchlist renders sortable holdings columns, escaped ratios and text along
         { symbol: 'AAPL', shares: null, value_jpy: null, weight_pct: null },
     ];
     globalThis.fetch = async path => {
-        assert.equal(path, summary(8));
+        assert.ok([summary(8), `${root}/8/summary?cached=false`].includes(path));
         return response({ items, cash_jpy: 2500, portfolio });
     };
     await selectWatchlist(8);

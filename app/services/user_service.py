@@ -387,12 +387,7 @@ async def remove_list_item(
     """リストからアイテムを削除"""
     symbol = symbol.upper()
     await lock_user_data(user_id, db)
-    # リスト所有権チェック
-    result = await db.execute(
-        select(UserList).where(UserList.id == list_id, UserList.user_id == user_id)
-    )
-    if not result.scalar_one_or_none():
-        raise ValueError("リストが見つかりません")
+    user_list = await require_list(user_id, list_id, db)
 
     result = await db.execute(
         select(UserListItem).where(
@@ -404,6 +399,8 @@ async def remove_list_item(
         raise ValueError(f"{symbol} はリストに存在しません")
 
     await db.delete(item)
+    if item.shares is not None:
+        user_list.updated_at = to_db()
     await db.commit()
 
 

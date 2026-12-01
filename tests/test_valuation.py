@@ -135,7 +135,10 @@ def test_jp_valuation_history_merges_sources_and_uses_history_service_for_missin
     _seed(client, _annual("7203.T", ends[3], eps=-5, bps=10, roe=-0.1),
           _annual("7203.T", ends[4], eps=20, bps=-10, roe=0.25),
           Indicator(symbol="7203.T", per=14, pbr=1.5, mix_index=21),
-          *[_price("7203.T", end + timedelta(days=1), 100) for end in ends[1:]])
+          *[_price("7203.T", end + timedelta(days=1), 100) for end in ends[1:4]],
+          _price("7203.T", ends[4] - timedelta(days=1), 100),
+          _price("7203.T", ends[4] + timedelta(days=1), 10),
+          _price("7203.T", ends[4] + timedelta(days=2), 100))
     # Yahoo provides one older fiscal year and overlaps J-Quants on both recent years.
     ticker = Mock(return_value=_ticker([end.isoformat() for end in (ends[0], *ends[2:])], statement="JPY", trading="JPY"))
     monkeypatch.setattr("yfinance.Ticker", ticker)
@@ -150,6 +153,7 @@ def test_jp_valuation_history_merges_sources_and_uses_history_service_for_missin
     assert older["per"] is None and older["pbr"] == 10
     assert (loss["eps"], loss["per"], loss["roe"], loss["mix_index"]) == (-5, None, -10, None)
     assert negative_equity["pbr"] is None and negative_equity["per"] == 5
+    assert negative_equity["price_date"] == "2025-04-02"
     assert data["band"]["per"] == {"min": 5, "median": 8.5, "max": 12}
     assert data["current"] == {"per": 14, "pbr": 1.5, "mix_index": 21}
     history.assert_awaited_once()

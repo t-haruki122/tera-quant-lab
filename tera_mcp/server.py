@@ -12,7 +12,15 @@ from mcp_types import ToolAnnotations
 from pydantic import Field
 
 from app.timeutil import utcnow
-from app.validation import HistoryInterval, SQLiteID, fund_code, normalize_symbol, shift_years
+from app.validation import (
+    PORTFOLIO_HISTORY_MAX_DAYS,
+    HistoryInterval,
+    RiskPeriod,
+    SQLiteID,
+    fund_code,
+    normalize_symbol,
+    shift_years,
+)
 from tera_mcp.client import JSONObject, ToolClient
 
 INSTRUCTIONS = """\
@@ -24,7 +32,7 @@ stale と cached_at を確認し、数値を引用するときは銘柄と日付
 赤字や債務超過などで PER または PBR が 0 以下の場合、mix_index は null です。利益が極端に小さい場合、PER は非常に大きくなります。
 投資信託は FUND-<協会コード> を使ってください。get_stock で基準価額（1万口あたり）を取得できます。
 保有株数・口数（shares）・現金・資産クラス別の構成比は get_watchlist で取得できます。取得原価・損益は設計上記録しません。集計の除外銘柄も確認してください。
-分析、論点整理、リスクの指摘を行い、売買の最終判断は利用者が行う前提で答えてください。
+ポートフォリオのリスクを尋ねられたら get_portfolio_risk を使用し、期間・観測数・代替指標と銘柄別の data_notes にあるデータ品質の注意事項を伝えてください。過去の値動きから得た参考値として扱い、投資判断は勧めないでください。
 読み取り専用です。書き込み操作はできません。
 """
 
@@ -72,14 +80,44 @@ def create_server(client: ToolClient) -> MCPServer[None]:
         """ログイン中の利用者のウォッチリスト一覧と既定のリスト ID を取得します。"""
         return await client.get_user("/lists")
 
-    @server.tool(annotations=MARKET_READ)
-    async def get_watchlist(list_id: SQLiteID | None = None) -> dict[str, Any]:
-        """ウォッチリストの株価・基準価額、保有株数・口数、円換算評価額、現金、資産クラス別構成比、指標、タグ、メモを取得します。ID を省略すると既定のリストを使います。"""
+    async def resolve_list(list_id: int | None) -> int:
         if list_id is None:
             list_id = (await list_watchlists()).get("default_list_id")
             if list_id is None:
                 raise ToolError("既定のウォッチリストがありません。")
-        return await client.get_user(f"/lists/{list_id}/summary")
+        return list_id
+
+    @server.tool(annotations=MARKET_READ)
+    async def get_watchlist(list_id: SQLiteID | None = None) -> dict[str, Any]:
+        """ウォッチリストの株価・基準価額、保有株数・口数、円換算評価額、現金、資産クラス別構成比、指標、タグ、メモを取得します。ID を省略すると既定のリストを使います。"""
+        return await client.get_user(f"/lists/{await resolve_list(list_id)}/summary")
+
+    @server.tool(annotations=MARKET_READ)
+    async def get_portfolio_risk(list_id: SQLiteID | None = None, period: RiskPeriod = "1y") -> dict[str, Any]:
+        """現在の保有比率で年率変動率、最大ドローダウン、過去分布による VaR、感応度、相関を取得します。"""
+        result = await client.get_user(f"/lists/{await resolve_list(list_id)}/risk", params={"period": period})
+        matrix = result.pop("correlation")
+        symbols, values = matrix["symbols"], matrix["values"]
+        pairs = [
+            {"symbols": [symbols[i], symbols[j]], "correlation": value}
+            for i, row in enumerate(values) for j, value in enumerate(row) if i < j and value is not None
+        ]
+        pairs.sort(key=lambda pair: -abs(pair["correlation"]))
+        result["top_correlations"] = pairs[:12]
+        result["correlation_omitted_count"] = matrix["omitted_count"]
+        for field, limit in (("holdings", 30), ("notes", 25)):
+            result[f"{field}_omitted_count"] = max(0, len(result[field]) - limit)
+            result[field] = result[field][:limit]
+        return result
+
+    @server.tool(annotations=LOCAL_READ)
+    async def get_portfolio_history(
+        list_id: SQLiteID, days: Annotated[int, Field(ge=1, le=PORTFOLIO_HISTORY_MAX_DAYS)] = 365,
+    ) -> dict[str, Any]:
+        """JST 日付ごとの評価額と現金を取得します。121 件以上の記録は両端を含む最大 120 点に間引きます。"""
+        result = await client.get_user(f"/lists/{list_id}/history", params={"days": str(days)})
+        rows = result["history"]
+        return {**result, "point_count": len(rows), "history": _sample(rows, 120)}
 
     @server.tool(annotations=MARKET_READ)
     async def search_symbols(

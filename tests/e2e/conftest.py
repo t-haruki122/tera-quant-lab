@@ -48,6 +48,7 @@ def run_server(root, registration_mode):
         "JQUANTS_ENABLED": "false",
         "JQUANTS_API_KEY": "",
         "CACHE_WARM_ENABLED": "false",
+        "PORTFOLIO_SNAPSHOTS_ENABLED": "true",
         "YFINANCE_CACHE_DIR": "",
         "MCP_HTTP_ENABLED": "true",
         "MCP_ALLOWED_HOSTS": "",

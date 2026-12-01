@@ -17,6 +17,7 @@ from app.models.db_models import CompanyProfile, Indicator, JQFinSummary, StockP
 from app.schemas.valuation import ValuationBand, ValuationHistory, ValuationPoint, ValuationRange, ValuationRatios
 from app.services import indicator_service, stock_service
 from app.services.forex_service import FOREX_INTERVAL, USD_JPY
+from app.services.price_history_quality import Prices, filter_price_history
 from app.services.valuation_math import (
     finite,
     is_japanese_stock,
@@ -34,6 +35,7 @@ from app.validation import currency_code
 _client = YFinanceClient()
 _MAX_YEARS = 5
 _TRADING_WINDOW = timedelta(days=7)
+_PRICE_CONTEXT = timedelta(days=14)
 _statements: WeakKeyDictionary[AsyncEngine | AsyncConnection, dict[str, tuple[date, dict[str, Any]]]] = (
     WeakKeyDictionary()
 )
@@ -89,26 +91,33 @@ async def _fiscal_points(symbol: str, db: AsyncSession, today: date, notes: list
     return points, price_currency
 
 
+def _first_fiscal_close(prices: Prices, end: date, last_day: date) -> tuple[date, float] | None:
+    return next(((day, close) for day, close in filter_price_history(prices).prices.items()
+                 if end <= day <= last_day), None)
+
+
 async def _fiscal_close(symbol: str, db: AsyncSession, end: date, today: date) -> tuple[date, float] | None:
     last_day = min(today, end + _TRADING_WINDOW)
-    row = (await db.execute(select(StockPrice.timestamp, StockPrice.close).where(
+    rows = await db.execute(select(StockPrice.timestamp, StockPrice.close).where(
         StockPrice.symbol == symbol, StockPrice.interval == "1d", StockPrice.close > 0,
-        StockPrice.timestamp >= datetime.combine(end, time.min),
-        StockPrice.timestamp <= datetime.combine(last_day, time.max),
-    ).order_by(StockPrice.timestamp).limit(1))).first()
-    if row and (close := positive(row.close)) is not None:
-        return row.timestamp.date(), close
+        StockPrice.timestamp >= datetime.combine(end - _PRICE_CONTEXT, time.min),
+        StockPrice.timestamp <= datetime.combine(min(today, last_day + _PRICE_CONTEXT), time.max),
+    ).order_by(StockPrice.timestamp))
+    prices: Prices = {}
+    for timestamp, value in rows:
+        if (close := positive(value)) is not None:
+            prices.setdefault(timestamp.date(), close)
+    if (match := _first_fiscal_close(prices, end, last_day)) is not None:
+        return match
     await db.rollback()
     try:
         data = await stock_service.get_history(symbol, db, end.isoformat(), last_day.isoformat(),
                                                include_technicals=False)
     except (*PROVIDER_FAILURES, SymbolNotFoundError):
         return None
-    for bar in sorted(data["history"], key=lambda bar: bar["date"]):
-        day = date.fromisoformat(bar["date"])
-        if end <= day <= last_day and (close := positive(bar["close"])) is not None:
-            return day, close
-    return None
+    prices.update({date.fromisoformat(bar["date"]): close for bar in data["history"]
+                   if (close := positive(bar["close"])) is not None})
+    return _first_fiscal_close(prices, end, last_day)
 
 
 async def _currency_multiplier(

@@ -121,6 +121,12 @@ sudo sqlite3 /var/lib/tera-quant-lab/stock_data.db \
   ".backup '/var/backups/tera-quant-lab/stock_data-$(date +%F-%H%M%S).db'"
 ```
 
+### ポートフォリオの評価額記録
+
+`PORTFOLIO_SNAPSHOTS_ENABLED` の既定値は `true` です。通常のウォッチリスト概要取得時に、その日の評価額を記録します。毎日18:30 JST 以降には、保有銘柄があるリストを最大2件ずつバックグラウンドで処理します。18:30以降に起動した場合は当日分を確認し、起動処理と並行して記録します。同じ JST 日付は最後の評価額で上書きされます。
+
+`PORTFOLIO_SNAPSHOTS_ENABLED=false` にすると、新規の記録と日次処理を停止します。記録済みの履歴とリスク指標は引き続き閲覧できます。Alembic `0014` が作成する `portfolio_snapshots` は SQLite のバックアップに含まれます。アカウントの JSON バックアップ v5 から評価額履歴を復元することはできません。JSON を置換モードで取り込むと、置き換え対象リストと一緒に以前の評価額履歴が削除されます。
+
 ### yfinance のキャッシュ
 
 `YFINANCE_CACHE_DIR` が空欄なら yfinance の既定の場所にタイムゾーン、Cookie、ISIN のキャッシュを保存します。指定した場合は起動時にディレクトリを作成します。systemd の例では `CacheDirectory` が書き込み可能な `/var/cache/tera-quant-lab` を用意します。Docker の例では永続ボリューム内の `/data/yfinance-cache` を使用します。

@@ -3,7 +3,7 @@
 import json
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +18,7 @@ from app.config import get_settings
 from app.database import get_db
 from app.models.db_models import User
 from app.rate_limit import client_ip, limiter
+from app.schemas.portfolio import PortfolioHistory, PortfolioRisk
 from app.schemas.user import (
     CashRequest,
     ChangePasswordRequest,
@@ -42,9 +43,16 @@ from app.schemas.user import (
     UserRegisterRequest,
     UserResponse,
 )
-from app.services import fund_service, user_backup_service, user_service, watchlist_service
+from app.services import (
+    fund_service,
+    portfolio_snapshot_service,
+    risk_service,
+    user_backup_service,
+    user_service,
+    watchlist_service,
+)
 from app.timeutil import utcnow
-from app.validation import SQLiteID, Symbol, fund_code
+from app.validation import PORTFOLIO_HISTORY_MAX_DAYS, RiskPeriod, SQLiteID, Symbol, fund_code
 
 router = APIRouter(prefix="/user", tags=["user"])
 REGISTRATION_DISABLED = "新規登録は無効になっています"
@@ -277,6 +285,33 @@ async def list_summary(
         )
     except ValueError as e:
         raise HTTPException(404, str(e)) from e
+
+
+@router.get("/{user_id}/lists/{list_id}/history", response_model=PortfolioHistory, summary="保有資産の評価額履歴を取得")
+async def list_history(
+    list_id: SQLiteID, response: Response, user: User = Depends(require_read_owner), db: AsyncSession = Depends(get_db),
+    days: int = Query(365, ge=1, le=PORTFOLIO_HISTORY_MAX_DAYS),
+):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await portfolio_snapshot_service.get_history(user.id, list_id, days, db)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from e
+
+
+@router.get("/{user_id}/lists/{list_id}/risk", response_model=PortfolioRisk, summary="保有資産のリスク指標を取得")
+async def list_risk(
+    list_id: SQLiteID, request: Request, response: Response,
+    user: User = Depends(require_read_owner), db: AsyncSession = Depends(get_db), period: RiskPeriod = "1y",
+):
+    response.headers["Cache-Control"] = "no-store"
+    limiter.data(request, get_settings(), user_id=user.id)
+    try:
+        return await risk_service.get_risk(user.id, list_id, period, db)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from e
+    except risk_service.PortfolioChanged:
+        raise HTTPException(409, "保有資産が更新されました。もう一度お試しください。") from None
 
 
 @router.put("/{user_id}/lists/{list_id}/cash", response_model=CashRequest, summary="リストの現金を設定")

@@ -18,6 +18,7 @@ from app.services import (
     fund_service,
     indicator_service,
     investment_quotes,
+    portfolio_snapshot_service,
     profile_service,
     stock_service,
     user_service,
@@ -97,12 +98,12 @@ async def get_snapshot(symbol: str, bind: Bind) -> dict:
     return snapshot_fields(symbol, *sources)
 
 
-async def cached_snapshots(list_id: int, db: AsyncSession) -> list[dict]:
+async def cached_snapshots(list_id: int, db: AsyncSession, *, holdings_only: bool = False) -> list[dict]:
     # Look up all cache entries in one query, including data past the refresh TTL.
     quote_id = stock_service.quote_query(UserListItem.symbol).with_only_columns(StockPrice.id).correlate(UserListItem)
     code = func.substr(UserListItem.symbol, len(FUND_PREFIX) + 1)
     fund_date = fund_service.latest_date_query(code).correlate(UserListItem).scalar_subquery()
-    rows = await db.execute(
+    query = (
         select(UserListItem.symbol, StockPrice, CompanyProfile, Indicator, FundNAV)
         .outerjoin(StockPrice, StockPrice.id == quote_id.scalar_subquery())
         .outerjoin(CompanyProfile, CompanyProfile.symbol == UserListItem.symbol)
@@ -112,6 +113,9 @@ async def cached_snapshots(list_id: int, db: AsyncSession) -> list[dict]:
         .where(UserListItem.list_id == list_id)
         .order_by(UserListItem.id)
     )
+    if holdings_only:
+        query = query.where(UserListItem.shares > 0)
+    rows = await db.execute(query)
     settings = get_settings()
     quote_window = CacheWindow(settings.cache_ttl_current_price)
     detail_window = CacheWindow(settings.cache_ttl_history)
@@ -139,7 +143,7 @@ def percentage(value: float, total: float) -> float | None:
 
 
 def value_holdings(items: list[dict], cash: int | None, fx: dict) -> dict | None:
-    holdings = [item for item in items if item["shares"] is not None]
+    holdings = [item for item in items if portfolio_snapshot_service.is_holding(item["symbol"], item["shares"])]
     if not holdings and not cash:
         return None
     cash = cash or 0
@@ -222,15 +226,21 @@ def value_holdings(items: list[dict], cash: int | None, fx: dict) -> dict | None
     }
 
 
-async def get_list_summary(user_id: int, list_id: int, db: AsyncSession, concurrency: int, *, cached: bool) -> dict:
+async def get_list_summary(
+    user_id: int, list_id: int, db: AsyncSession, concurrency: int, *,
+    cached: bool, holdings_only: bool = False,
+) -> dict:
     data = await user_service.get_list_detail(user_id, list_id, db)
+    if holdings_only:
+        data["items"] = [item for item in data["items"]
+                         if portfolio_snapshot_service.is_holding(item["symbol"], item["shares"])]
     if not data["items"]:
         data["portfolio"] = value_holdings([], data["cash_jpy"], {})
         return data
-    memos = await get_list_memos(user_id, list_id, db)
+    memos = {} if holdings_only else await get_list_memos(user_id, list_id, db)
     bind = db.bind
     if cached:
-        snapshots = await cached_snapshots(list_id, db)
+        snapshots = await cached_snapshots(list_id, db, holdings_only=holdings_only)
     else:
         # Release the read connection before opening the cache writers.
         await db.rollback()
@@ -246,7 +256,8 @@ async def get_list_summary(user_id: int, list_id: int, db: AsyncSession, concurr
     items = [{**item, **snapshot_by_symbol.get(item["symbol"], {}), "memo": memos.get(item["symbol"])}
              for item in data["items"]]
     fx = {}
-    if any(item["shares"] is not None and currency_code(item.get("currency")) == "USD" for item in items):
+    if any(portfolio_snapshot_service.is_holding(item["symbol"], item["shares"])
+           and currency_code(item.get("currency")) == "USD" for item in items):
         if cached:
             fx = await investment_quotes.cached_usd_jpy(db)
         else:
@@ -255,4 +266,6 @@ async def get_list_summary(user_id: int, list_id: int, db: AsyncSession, concurr
                 fx["cached_at"] = (await investment_quotes.cached_usd_jpy(db)).get("cached_at")
     data["items"] = items
     data["portfolio"] = value_holdings(items, data["cash_jpy"], fx)
+    if not cached and get_settings().portfolio_snapshots_enabled:
+        await portfolio_snapshot_service.record(user_id, list_id, data, db)
     return data

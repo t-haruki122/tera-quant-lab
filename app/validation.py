@@ -50,4 +50,6 @@ def shift_years(day: date, years: int) -> date:
 Symbol = Annotated[str, AfterValidator(normalize_symbol)]
 ISODate = Annotated[date, BeforeValidator(require_iso_date)]
 HistoryInterval = Literal["1d", "1wk", "1mo"]
+RiskPeriod = Literal["1y", "3y"]
+PORTFOLIO_HISTORY_MAX_DAYS = 1096
 SQLiteID = Annotated[int, Field(gt=0, le=2**63 - 1)]

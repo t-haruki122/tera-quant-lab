@@ -32,16 +32,43 @@ def test_fresh_startup_and_second_upgrade_are_idempotent(async_db):
             tables = await connection.run_sync(lambda conn: inspect(conn).get_table_names())
             added = {
                 "alembic_version", "api_stats_daily", "symbol_directory", "api_tokens",
-                "jq_issues", "jq_fin_summaries", "jq_sync_state", "fund_navs",
+                "jq_issues", "jq_fin_summaries", "jq_sync_state", "fund_navs", "portfolio_snapshots",
             }
             assert set(tables) == set(LegacyBase.metadata.tables) | added
-            assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0013"
+            assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0014"
             columns = await connection.run_sync(lambda conn: inspect(conn).get_columns("users"))
             token_version = next(column for column in columns if column["name"] == "token_version")
             assert not token_version["nullable"]
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_portfolio_snapshot_migration_up_and_down(settings):
+    engine = create_engine(settings.database_url.replace("+aiosqlite", ""))
+    with engine.begin() as conn:
+        upgrade(conn, "0013")
+        conn.execute(text("INSERT INTO users (id, username, password_hash, created_at) "
+                          "VALUES (1, 'keep', 'hash', CURRENT_TIMESTAMP)"))
+        conn.execute(text("INSERT INTO user_lists (id, user_id, name, created_at, updated_at) "
+                          "VALUES (1, 1, 'keep', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"))
+        upgrade(conn, "0014")
+        inspector = inspect(conn)
+        assert inspector.get_pk_constraint("portfolio_snapshots")["constrained_columns"] == ["list_id", "date"]
+        assert {key["options"]["ondelete"] for key in inspector.get_foreign_keys("portfolio_snapshots")} == {"CASCADE"}
+        conn.execute(text("""
+            INSERT INTO portfolio_snapshots
+            VALUES (1, '2026-12-02', 1, 250, 50, '{}', NULL, 1, CURRENT_TIMESTAMP)
+        """))
+        config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0013")
+        assert not inspect(conn).has_table("portfolio_snapshots")
+        assert conn.scalar(text("SELECT name FROM user_lists WHERE id = 1")) == "keep"
+        assert conn.scalar(text("SELECT count(*) FROM sqlite_master WHERE name LIKE 'portfolio_snapshots_delete_%'")) == 0
+        upgrade(conn)
+        assert conn.scalar(text("SELECT count(*) FROM portfolio_snapshots")) == 0
+    engine.dispose()
 
 
 def test_upgrade_0013_removes_retired_tables_and_downgrade_restores_schema(settings):

@@ -7,6 +7,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from playwright.sync_api import expect
 
+from app.timeutil import JST
+
 pytestmark = pytest.mark.e2e
 
 ACCOUNT_MENU = re.compile("ユーザーメニュー$")
@@ -159,6 +161,61 @@ def test_fund_nav_values_units_in_portfolio(dashboard):
     expect_total(page, "評価額合計", "37,020 円")
     asset_classes = page.locator(".watchlist-allocation").filter(has=page.get_by_role("heading", name="資産クラス"))
     expect(asset_classes.get_by_role("listitem").filter(has_text="投資信託")).to_contain_text("37,020 円 · 100.00%")
+
+
+def test_portfolio_risk_periods_history_and_mobile_layout(dashboard, app_server, registered_user):
+    page = dashboard
+    panel = page.locator("#portfolio-risk")
+    expect(panel).to_be_hidden()
+    toyota = add_symbol(page, "7203.T", "7203.T")
+    fund = add_symbol(page, "オルカン", "FUND-0331418A", select_suggestion=True)
+    enter_amount(toyota.get_by_role("spinbutton", name="7203.T の株数"), 10)
+    expect_total(page, "評価額合計", "25,000 円")
+    with page.expect_response(re.compile(r"/lists/\d+/summary\?cached=false$")) as saved:
+        enter_amount(fund.get_by_role("spinbutton", name="FUND-0331418A の口数"), 10_000)
+        expect_total(page, "評価額合計", "49,680 円")
+    assert saved.value.ok
+    disclosure = panel.locator("summary")
+    expect(disclosure).to_have_text("リスク分析")
+    expect(panel.get_by_role("button", name="1年")).to_be_hidden()
+    with page.expect_response(re.compile(r"/risk\?period=1y$")) as first:
+        disclosure.press("Enter")
+    assert first.value.ok
+    risk = first.value.json()
+    assert risk["observation_count"] >= 60 and risk["metrics"]["volatility_pct"] > 0
+    expect(panel.get_by_text("年率ボラティリティ", exact=True)).to_be_visible()
+    expect(panel.get_by_text("代替指標: ACWI", exact=False)).to_be_visible()
+    expect(panel.get_by_role("table", name="シナリオ別の評価額への影響")).to_be_visible()
+    expect(panel.get_by_role("table", name="円建て日次リターンの相関係数")).to_be_visible()
+    region = panel.get_by_role("region", name="保有銘柄の相関行列").last
+    region.focus()
+    expect(region).to_be_focused()
+    expect(panel.get_by_text("評価額の記録は今日から始まります")).to_be_visible()
+
+    today = datetime.now(JST).date()
+    with closing(sqlite3.connect(app_server.root / "app.db")) as db, db:
+        db.execute(
+            "INSERT INTO portfolio_snapshots (list_id, date, user_id, total_value_jpy, cash_jpy, holdings, "
+            "provisional, created_at) VALUES (?, ?, ?, 44000, 1000, '{}', 1, CURRENT_TIMESTAMP)",
+            (risk["list_id"], (today - timedelta(days=1)).isoformat(), registered_user["id"]),
+        )
+    with page.expect_response(re.compile(r"/risk\?period=3y$")) as second:
+        panel.get_by_role("button", name="3年").click()
+    assert second.value.ok and second.value.json()["observation_count"] > risk["observation_count"]
+    expect(panel.get_by_role("button", name="3年")).to_have_attribute("aria-pressed", "true")
+    expect_chart(page, "日次の評価額の折れ線グラフ")
+    expect(panel.get_by_text("過去の値動きに基づく参考値です。将来の結果を示すものではありません。")).to_be_visible()
+    expect_no_page_overflow(page)
+    use_mobile(page)
+    expect_no_page_overflow(page)
+    expect_accessible_view(page, re.compile("銘柄ダッシュボード"))
+    page.reload()
+    expect(panel).to_have_attribute("open", "")
+    expect(panel.get_by_role("button", name="1年")).to_be_visible()
+    disclosure.press("Enter")
+    page.reload()
+    expect(disclosure).to_be_visible()
+    expect(panel.get_by_role("button", name="1年")).to_be_hidden()
 
 
 def test_reload_renders_cache_before_provider_refresh(dashboard, app_server, registered_user):

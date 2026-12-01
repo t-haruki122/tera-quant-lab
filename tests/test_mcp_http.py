@@ -98,6 +98,13 @@ def test_mcp_sdk_calls_and_concurrent_user_isolation(client, users, monkeypatch)
             assert result.structured_content["price"]["price"] == 185
             assert result.structured_content["profile"]["name"] == "AAPL"
             assert result.structured_content["indicators"]["mix_index"] == 66
+            risk = await mcp.call_tool("get_portfolio_risk", {})
+            assert not risk.is_error and risk.structured_content["list_id"] == users[0]["list_id"]
+            assert risk.structured_content["observation_count"] == 0
+            history = await mcp.call_tool("get_portfolio_history", {"list_id": users[0]["list_id"], "days": 7})
+            assert not history.is_error and history.structured_content["history"] == []
+            forbidden = await mcp.call_tool("get_portfolio_risk", {"list_id": users[1]["list_id"]})
+            assert forbidden.is_error
 
         arrived = asyncio.Event()
         ids = set()

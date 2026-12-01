@@ -182,7 +182,7 @@ def test_health_healthy_and_degraded(client, settings, monkeypatch):
     healthy = client.get("/health")
     assert healthy.status_code == 200
     assert healthy.json() == {"status": "ok", "version": settings.app_version,
-                              "uptime_seconds": healthy.json()["uptime_seconds"], "database": "ok", "migration": "0013"}
+                              "uptime_seconds": healthy.json()["uptime_seconds"], "database": "ok", "migration": "0014"}
     assert isinstance(healthy.json()["uptime_seconds"], int) and healthy.json()["uptime_seconds"] >= 0
     monkeypatch.setattr(database, "check_health", AsyncMock(side_effect=TimeoutError("database details")))
     degraded = client.get("/health")
@@ -231,7 +231,7 @@ def test_secret_key_startup_guard(app_env, host, secret_key, error, settings, as
 
     async def start():
         async with main.lifespan(main.app):
-            assert await database.check_health() == "0013"
+            assert await database.check_health() == "0014"
 
     if error:
         with pytest.raises(RuntimeError, match=rf"{error}: SECRET_KEY .*32文字"):
@@ -249,7 +249,7 @@ def test_production_wildcard_cors_warning(settings, async_db, monkeypatch, caplo
 
     async def start():
         async with main.lifespan(main.app):
-            assert await database.check_health() == "0013"
+            assert await database.check_health() == "0014"
 
     asyncio.run(start())
     assert 'CORS_ORIGINS に "*"' in caplog.text
@@ -268,7 +268,7 @@ def test_db_directory_created_at_startup(tmp_path, monkeypatch, absolute):
     async def start():
         try:
             await database.init_db()
-            assert await database.check_health() == "0013"
+            assert await database.check_health() == "0014"
         finally:
             await engine.dispose()
 

@@ -14,6 +14,7 @@ from app.cache import (
     cached_response,
     stale_fields,
     upsert_cache,
+    upsert_cache_rows,
 )
 from app.clients.yfinance_client import YFinanceClient
 from app.config import get_settings
@@ -345,8 +346,8 @@ async def get_history(
             metadata = stale_fields(f"history:{symbol}", cached_at, error)
         else:
             if source_interval == "1d":
-                for row in records:
-                    await upsert_cache(db, StockPrice, {
+                await upsert_cache_rows(db, StockPrice, [
+                    {
                         "symbol": symbol,
                         "interval": "1d",
                         "timestamp": datetime.fromisoformat(row["date"]),
@@ -355,7 +356,9 @@ async def get_history(
                         "low": row.get("low"),
                         "close": row["close"],
                         "volume": row.get("volume"),
-                    })
+                    }
+                    for row in records
+                ])
                 await db.commit()
 
     # 1wk/1moは日次データから再集計する
