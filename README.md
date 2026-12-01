@@ -72,6 +72,20 @@ node --test "tests/frontend/**/*.test.mjs"
 `package.json` や追加ローダーなしで上記コマンドを実行できます。
 テストのDOM shimはブラウザー向けの描画文字列を検証します。
 
+実ブラウザーでユーザー操作を検証するには、Chromium をインストールして E2E テストを実行します。
+
+```bash
+uv run playwright install chromium
+uv run pytest -m e2e
+```
+
+通常の `uv run pytest` は E2E を除外します。E2E はループバック上の Uvicorn を起動し、
+一時 SQLite に通常どおり Alembic マイグレーションを適用します。
+`tests/e2e/server.py` がテスト用のプロバイダーをプロセス内で注入し、銘柄検索用のデータを投入します。
+通常のアプリ起動にはこのエントリーポイントを使用しません。
+ブラウザーからの外部接続も遮断し、CDN の Chart.js はアプリが生成した系列を Canvas に描画するテスト実装で置き換えます。
+失敗時のスクリーンショットと Playwright トレースは `tests/e2e/artifacts/` に保存されます。
+
 コミット時に lint・型検査・依存関係の整合性チェックを実行するには、環境作成後に `uv run pre-commit install` を実行します。フックはローカルの開発ツールを使います。
 
 pip を使う場合も `pip install -r requirements.txt` で導入できます。

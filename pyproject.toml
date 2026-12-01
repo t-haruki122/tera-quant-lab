@@ -25,6 +25,7 @@ dev = [
     "basedpyright>=1.40.2",
     "pre-commit>=4.7.0",
     "pytest",
+    "pytest-playwright>=0.10.0",
     "ruff",
 ]
 
@@ -34,6 +35,8 @@ package = false
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+addopts = '-m "not e2e"'
+markers = ["e2e: Chromium browser tests against the running app"]
 
 [tool.ruff]
 target-version = "py312"

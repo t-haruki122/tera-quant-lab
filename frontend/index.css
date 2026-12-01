@@ -420,7 +420,7 @@ a.market-card:focus-visible {
     opacity: 0.8;
 }
 
-.welcome-content h2 {
+.welcome-content h1 {
     font-size: 1.5rem;
     font-weight: 600;
     margin-bottom: var(--space-sm);
@@ -481,7 +481,7 @@ a.market-card:focus-visible {
     flex-wrap: wrap;
 }
 
-.stock-name-row h2 {
+.stock-name-row h1 {
     font-size: 1.75rem;
     font-weight: 700;
     letter-spacing: -0.02em;
@@ -1155,7 +1155,7 @@ button.account-action:not(:disabled):hover {
     margin-bottom: var(--space-sm);
 }
 
-.list-header-row h2 {
+.list-header-row h1 {
     font-size: 1.5rem;
     font-weight: 700;
 }
@@ -2119,7 +2119,7 @@ ul.watchlist-exclusion { padding-inline-start: 1.5rem; }
     gap: var(--space-md);
 }
 
-.stats-header h2 {
+.stats-header h1 {
     font-size: 1.75rem;
     font-weight: 700;
     color: var(--text-primary);
