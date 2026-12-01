@@ -6,7 +6,7 @@ import { elements, storage, fromRepo } from './helpers/dom-shim.mjs';
 
 const { state, cache } = await fromRepo('frontend/js/state.js');
 const { fetchAPI } = await fromRepo('frontend/js/api.js');
-const { submitAuth, logoutUser } = await fromRepo('frontend/js/auth.js');
+const { submitAuth, logoutUser, openAuthModal, refreshRegistrationStatus } = await fromRepo('frontend/js/auth.js');
 const response = (data, status = 200) => ({ ok: status < 400, status, json: async () => data });
 let handler;
 globalThis.fetch = async (url, options) => url === '/stats' ? response({}, 503) : handler(url, options);
@@ -255,4 +255,43 @@ test('rate-limit errors preserve the auth form', async t => {
             && document.getElementById('auth-password').value === 'password123'
             && document.getElementById('toast-container').children.length === toastCount);
     }
+});
+
+test('registration status controls the guest menu and login dialog', async () => {
+    resetBrowser();
+    state.authMode = 'login';
+    let enabled = false;
+    const byId = id => document.getElementById(id);
+    handler = (url, options) => {
+        assert.equal(url, '/user/registration-status');
+        assert.equal(options.headers.has('Authorization'), false);
+        assert.equal(options.cache, 'no-store');
+        return response({ enabled });
+    };
+    await refreshRegistrationStatus();
+    openAuthModal('register');
+    assert.equal(state.authMode, 'login');
+    assert.ok(byId('guest-register').classList.contains('hidden'));
+    assert.ok(byId('auth-toggle').classList.contains('hidden'));
+
+    enabled = true;
+    await refreshRegistrationStatus();
+    openAuthModal('register');
+    assert.equal(state.authMode, 'register');
+    assert.ok(!byId('guest-register').classList.contains('hidden'));
+    assert.ok(!byId('auth-toggle').classList.contains('hidden'));
+    assert.equal(byId('auth-password').getAttribute('autocomplete'), 'new-password');
+
+    byId('auth-username').value = 'bob';
+    byId('auth-password').value = 'password123';
+    handler = url => {
+        assert.equal(url, '/user/register');
+        return response({ detail: '新規登録は無効になっています' }, 403);
+    };
+    await submitAuth();
+    assert.equal(state.authMode, 'login');
+    assert.equal(byId('auth-password').value, '');
+    assert.equal(byId('auth-submit-btn').textContent, 'ログイン');
+    assert.equal(byId('auth-error').textContent, '新規登録は無効になっています');
+    assert.ok(byId('auth-toggle').classList.contains('hidden'));
 });

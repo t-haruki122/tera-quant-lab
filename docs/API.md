@@ -134,6 +134,7 @@ EMA は最初の N 本の単純平均で開始し、以降は重み `2 / (N + 1)
 ### 3. ユーザー・ウォッチリスト
 
 - ユーザー登録: `POST /user/register`
+- 新規登録の可否: `GET /user/registration-status`
 - ログイン: `POST /user/login`
 - パスワード変更 `POST /user/{user_id}/password`
 - 全セッションの失効 `POST /user/{user_id}/logout-all`
@@ -155,6 +156,8 @@ EMA は最初の N 本の単純平均で開始し、以降は重み `2 / (N + 1)
 `POST /user/register` と `POST /user/login` は JSON の `username`、`password` を受け取り、次の形式を返します。
 新規登録のパスワードは8文字以上です。8文字未満の場合は HTTP `400` と `detail: "パスワードは8文字以上にしてください"` を返します。既存ユーザーのログインにはこの最小文字数を適用しません。
 
+`GET /user/registration-status` は認証不要で、現在の登録可否を `{"enabled":true}` または `{"enabled":false}` で返します。`REGISTRATION_MODE=first_user`（既定）ではユーザーが0件の間だけ、`open` では常に登録可能です。`closed` では登録を無効にします。無効時の `POST /user/register` は `403` と `{"detail":"新規登録は無効になっています"}` を返します。
+
 ```json
 {"id": 1, "username": "taro", "access_token": "<JWT>", "token_type": "bearer"}
 ```
@@ -171,10 +174,12 @@ EMA は最初の N 本の単純平均で開始し、以降は重み `2 / (N + 1)
 | メソッドとパス | 動作 |
 | --- | --- |
 | `GET /user/{user_id}/api-tokens` | トークン一覧を返します。 |
-| `POST /user/{user_id}/api-tokens` | `{"name":"Claude Code","expires_in_days":90}` を受け取り、`201` で作成します。 |
+| `POST /user/{user_id}/api-tokens` | `{"name":"Claude Code","expires_in_days":90,"current_password":"your-password"}` を受け取り、`201` で作成します。 |
 | `DELETE /user/{user_id}/api-tokens/{token_id}` | トークンを即時に無効化して `204` を返します。本人の一覧にない ID は `404` です。 |
 
-`name` は前後の空白を除いて1〜50文字、`expires_in_days` は `null`（期限なし）、`30`、`90`、`365` のいずれかです。作成時に有効なトークンが10件ある場合は `409` です。作成・一覧で返すメタデータは `id`、`name`、`token_prefix`、`created_at`、`last_used_at`、`expires_at`、`expired` です。日時は UTC で、最終使用と有効期限は `null` の場合があります。作成レスポンスに限り `token` として全文を返します。トークンはアカウント削除で削除され、JSON バックアップの対象外です。
+`current_password` は必須です。不一致の場合は `403` と日本語の `detail` を返し、ログインと同じユーザー名と IP の失敗回数に加算します。上限に達すると `429` を返します。
+
+`name` は前後の空白を除いて1〜50文字、`expires_in_days` は `null`（期限なし）、`30`、`90`、`365` のいずれかです。作成時に有効なトークンが10件ある場合は `409` です。作成・一覧で返すメタデータは `id`、`name`、`token_prefix`、`created_at`、`last_used_at`、`expires_at`、`expired` です。日時は UTC で、最終使用と有効期限は `null` の場合があります。作成レスポンスに限り `token` として全文を返します。トークンは全端末ログアウトとアカウント削除で削除され、JSON バックアップの対象外です。
 
 `Authorization: Bearer <APIトークン>` を使える REST エンドポイントは次のとおりです。無効化済み・期限切れのトークンは `401` です。`GET /user/me` は `{"id": 1}` の形式で認証中のユーザー ID を返します。
 
@@ -214,7 +219,7 @@ curl http://localhost:8000/user/1/lists \
 JWTの署名方式はHS256、有効期間は既定で1440分（24時間）です。期限切れ後は再ログインしてください。
 JWT の `ver` がアカウントのトークンバージョンと一致する間だけ認証できます。従来の `ver` がないトークンはバージョン 0 として扱います。失効したトークンも `WWW-Authenticate: Bearer` ヘッダー付きの `401` を返します。
 `.env` の `SECRET_KEY` には、運用前に十分長いランダムな秘密値を必ず設定してください（例: `uv run python -c "import secrets; print(secrets.token_urlsafe(48))"`）。
-開発用の既定値のまま起動するとWARNINGが出ます。有効期間は `ACCESS_TOKEN_EXPIRE_MINUTES` で変更できます。
+ループバックでの開発起動では、既定値または32文字未満のキーで警告が出ます。本番またはループバック以外の待ち受けでは起動に失敗します。有効期間は `ACCESS_TOKEN_EXPIRE_MINUTES` で変更できます。
 パスワードはArgon2で保存し、旧SHA-256形式のパスワードはログイン成功時に自動移行します。
 
 フロントエンドはユーザー情報とトークンをlocalStorageに保存して送信します。トークンを送信したリクエストの `401` 時は保存情報とキャッシュを消去してログイン画面を表示します。未ログイン時の認証失敗では入力内容を保持してエラーを表示します。
@@ -226,8 +231,8 @@ JWT の `ver` がアカウントのトークンバージョンと一致する間
 
 | リクエスト | JSON 本文の例 | 成功時 |
 |---|---|---|
-| `POST /user/1/password` | `{"current_password":"old-password","new_password":"new-password"}` | `200`。ログインと同じ形式で新しいトークンを返し、変更前のトークンをすべて失効させます。 |
-| `POST /user/1/logout-all` | なし | `204`。操作に使用したトークンを含め、すべてのトークンを失効させます。 |
+| `POST /user/1/password` | `{"current_password":"old-password","new_password":"new-password"}` | `200`。変更前のセッション JWT をすべて失効させ、新しい JWT を返します。APIトークンは引き続き使用できます。 |
+| `POST /user/1/logout-all` | なし | `204`。操作に使用したセッション JWT を含め、本人の全セッションと全APIトークンを失効させます。 |
 | `DELETE /user/1` | `{"current_password":"current-password"}` | `204`。ユーザー、リスト（株数・現金を含む）、タグ、メモ、APIトークンをまとめて削除します。 |
 
 パスワードの不一致や新しいパスワードの文字数不足は日本語の `detail` を含む `400`、必須項目の欠落や型違いは `422` です。現在のパスワードを検証する操作はログインと同じ失敗回数・IP 試行回数の制限を使い、上限到達時に `429` を返します。
@@ -318,7 +323,7 @@ JWT の `ver` がアカウントのトークンバージョンと一致する間
 
 `POST /user/login` は、接続元IPと小文字化したユーザー名の組み合わせごとに300秒間で失敗5回まで許可し、6回目はパスワード検証前に拒否します。成功するとこの失敗カウンターをリセットします。
 さらにユーザー名にかかわらず、IPごとに300秒間で20回まで試行できます（成功・失敗とユーザー名制限で拒否された試行を含む）。IP上限到達後の試行では待機時間を延長しません。
-`POST /user/register` はIPごとに3600秒間で5回まで許可します。登録失敗も回数に含みます。
+`POST /user/register` は、登録が有効な間はIPごとに3600秒間で5回まで許可します。登録失敗も回数に含みます。
 
 上限到達時はHTTP `429`、`{"detail":"試行回数が多すぎます。しばらくしてから再試行してください。"}`、および次の試行までの秒数を表す整数の `Retry-After` ヘッダー（1以上）を返します。
 フロントエンドは認証モーダル内にこのメッセージを表示し、429ではログアウトしません。

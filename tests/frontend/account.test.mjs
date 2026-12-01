@@ -186,7 +186,10 @@ test('Claude token creation shows the exact one-time command and supports secure
         assert.equal(url, '/user/account%2F7/api-tokens');
         assert.equal(options.cache, 'no-store');
         if (options.method === 'POST') {
-            assert.deepEqual(JSON.parse(options.body), { name: 'Claude Code', expires_in_days: 90 });
+            assert.deepEqual(JSON.parse(options.body), {
+                name: 'Claude Code', expires_in_days: 90, current_password: 'current-password',
+            });
+            assert.equal(byId('account-token-password').value, '');
             entries.push({ id: 1, name: 'Claude Code', token_prefix: token.slice(0, 12) });
             return { ok: true, status: 201, json: async () => ({ ...entries[0], token }) };
         }
@@ -196,6 +199,7 @@ test('Claude token creation shows the exact one-time command and supports secure
     byId('account-token-expiry').value = '90';
     await openAccountSettings();
     assert.equal(byId('account-token-empty').classList.contains('hidden'), false);
+    byId('account-token-password').value = 'current-password';
     byId('account-token-form').requestSubmit();
     await tick();
     assert.equal(byId('account-token-once').classList.contains('hidden'), false);
@@ -231,6 +235,21 @@ test('Claude token creation shows the exact one-time command and supports secure
     assert.ok(!JSON.stringify([...cache]).includes(token));
 });
 
+test('incorrect token password clears the field and keeps the session', async () => {
+    reset();
+    bindAccountSettingsEvents();
+    const user = state.currentUser;
+    globalThis.fetch = async (_url, options) => options.method === 'POST'
+        ? { ok: false, status: 403, json: async () => ({ detail: '現在のパスワードが正しくありません' }) }
+        : { ok: true, status: 200, json: async () => [] };
+    await openAccountSettings();
+    byId('account-token-password').value = 'wrong-password';
+    byId('account-token-form').requestSubmit();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(byId('account-token-password').value, '');
+    assert.equal(byId('account-token-error').textContent, '現在のパスワードが正しくありません');
+    assert.equal(state.currentUser, user);
+});
 test('token list treats names as text and revokes only after confirmation', async () => {
     reset();
     bindAccountSettingsEvents();

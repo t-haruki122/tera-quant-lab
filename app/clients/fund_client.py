@@ -1,5 +1,6 @@
 """Client for MUFG Asset Management's latest fund information."""
 
+import json
 import math
 import re
 import unicodedata
@@ -9,6 +10,7 @@ from typing import Any
 
 import httpx
 
+from app.clients.http_body import IDENTITY_ENCODING, ResponseBodyError, read_limited_body
 from app.exceptions import ExternalAPIError, RateLimitError, SymbolNotFoundError, UpstreamUnavailableError
 from app.validation import FUND_CODE, FUND_PREFIX
 
@@ -108,14 +110,17 @@ async def fetch_latest(code: str, *, transport: httpx.AsyncBaseTransport | None 
         raise UnsupportedFundError(code)
     try:
         async with httpx.AsyncClient(timeout=5, headers={"User-Agent": "tera-quant-lab/1.0"}, transport=transport) as client:
-            response = await client.get(f"{LATEST_URL}/{code}")
-            if response.status_code == 404:
-                raise UnsupportedFundError(code)
-            if response.status_code == 429:
-                raise RateLimitError()
-            response.raise_for_status()
-            return parse_latest(code, response.json())
+            async with client.stream("GET", f"{LATEST_URL}/{code}", headers=IDENTITY_ENCODING) as response:
+                if response.status_code == 404:
+                    raise UnsupportedFundError(code)
+                if response.status_code == 429:
+                    raise RateLimitError()
+                response.raise_for_status()
+                body = await read_limited_body(response, 2 * 1024**2)
+            return parse_latest(code, json.loads(body))
+    except ResponseBodyError as exc:
+        raise ExternalAPIError(f"投資信託データの{exc}") from None
     except httpx.TransportError as exc:
         raise UpstreamUnavailableError() from exc
-    except (httpx.HTTPStatusError, ValueError) as exc:
-        raise ExternalAPIError() from exc
+    except (httpx.HTTPStatusError, ValueError):
+        raise ExternalAPIError() from None

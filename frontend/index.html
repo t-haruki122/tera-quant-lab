@@ -55,8 +55,8 @@
                         <div class="account-menu-username" id="account-menu-username"></div>
                     </div>
                     <div class="account-menu-guest" id="account-menu-guest" role="presentation">
-                        <button class="account-menu-item" type="button" data-auth-mode="login" role="menuitem" tabindex="-1">ログイン</button>
-                        <button class="account-menu-item" type="button" data-auth-mode="register" role="menuitem" tabindex="-1">新規登録</button>
+                        <button class="account-menu-item" id="guest-login" type="button" data-auth-mode="login" role="menuitem" tabindex="-1">ログイン</button>
+                        <button class="account-menu-item hidden" id="guest-register" type="button" data-auth-mode="register" role="menuitem" tabindex="-1">新規登録</button>
                     </div>
                     <button class="account-menu-item" id="account-menu-stats" type="button" role="menuitem" tabindex="-1">システム統計</button>
                     <button class="account-menu-item hidden" id="account-menu-settings" type="button" role="menuitem" tabindex="-1">アカウント設定</button>
@@ -84,7 +84,7 @@
                 </div>
                 <div class="auth-error hidden" id="auth-error" role="alert"></div>
                 <button class="btn-primary" id="auth-submit-btn" type="button">ログイン</button>
-                <div class="auth-toggle">
+                <div class="auth-toggle hidden" id="auth-toggle">
                     <span id="auth-toggle-text">アカウントをお持ちでない方は</span>
                     <a href="#" id="auth-toggle-link">新規登録</a>
                 </div>
@@ -102,6 +102,7 @@
                 <fieldset class="account-settings-fields" id="account-settings-fields" aria-labelledby="account-settings-title" tabindex="-1">
                     <form class="account-settings-section" id="account-password-form">
                         <h4>パスワード変更</h4>
+                        <p class="text-muted">パスワードを変更してもAPIトークンは引き続き使用できます。</p>
                         <div class="form-group">
                             <label for="account-current-password">現在のパスワード</label>
                             <input id="account-current-password" type="password" autocomplete="current-password" required>
@@ -120,9 +121,9 @@
                     </form>
                     <section class="account-settings-section">
                         <h4>ログイン中の端末</h4>
-                        <p class="text-muted">このブラウザーを含むすべての端末で再ログインが必要になります。</p>
+                        <p class="text-muted">このブラウザーを含むすべての端末で再ログインが必要になります。APIトークンも無効になります。</p>
                         <p class="auth-error hidden" id="account-logout-error" role="alert"></p>
-                        <button class="account-action" id="account-logout-all" type="button">他の端末からログアウト</button>
+                        <button class="account-action" id="account-logout-all" type="button">すべての端末からログアウト</button>
                     </section>
                     <section class="account-settings-section">
                         <h4>ウォッチリストとメモ</h4>
@@ -160,6 +161,10 @@
                                     <option value="90" selected>90日</option>
                                     <option value="365">365日</option>
                                 </select>
+                            </div>
+                            <div class="form-group">
+                                <label for="account-token-password">現在のパスワード</label>
+                                <input id="account-token-password" type="password" autocomplete="current-password" required>
                             </div>
                             <button class="account-action" id="account-token-create" type="submit">トークンを作成</button>
                         </form>

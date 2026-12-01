@@ -23,7 +23,9 @@ def bearer(token):
 
 
 def create_token(client, user, name="Claude Code", expiry=None):
-    response = client.post(token_path(user), headers=user["headers"], json={"name": name, "expires_in_days": expiry})
+    response = client.post(token_path(user), headers=user["headers"], json={
+        "name": name, "expires_in_days": expiry, "current_password": "password123",
+    })
     assert response.status_code == 201, response.text
     assert response.headers["Cache-Control"] == "no-store"
     return response.json()
@@ -32,7 +34,8 @@ def create_token(client, user, name="Claude Code", expiry=None):
 def test_token_lifecycle_and_backup_exclusion(client, users, settings):
     alice, bob = users
     path = token_path(alice)
-    for body in ({"name": "  "}, {"name": "名" * 51}, {"name": "valid", "expires_in_days": 31}):
+    for fields in ({"name": "  "}, {"name": "名" * 51}, {"name": "valid", "expires_in_days": 31}):
+        body = {**fields, "current_password": "password123"}
         assert client.post(path, headers=alice["headers"], json=body).status_code == 422
     created = create_token(client, alice, "  Claude <Code>  ", 90)
     token = created.pop("token")
@@ -75,8 +78,9 @@ def test_expiry_throttle_limit_and_account_deletion(client, users, settings, mon
 
     async def create_concurrently():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://testserver") as http:
-            return await asyncio.gather(*(http.post(path, headers=alice["headers"], json={"name": str(index)})
-                                          for index in range(2)))
+            return await asyncio.gather(*(http.post(path, headers=alice["headers"], json={
+                "name": str(index), "current_password": "password123",
+            }) for index in range(2)))
 
     results = client.portal.call(create_concurrently)
     assert sorted(response.status_code for response in results) == [201, 409]
@@ -143,6 +147,72 @@ def test_token_route_scope(client, users, monkeypatch):
     ):
         response = client.request(method, path, headers=headers, json=body)
         assert response.status_code == 401 and response.json() == {"detail": AUTH_REQUIRED}, (method, path, response.text)
+
+
+def test_token_creation_requires_current_password_and_shares_login_limit(client, users, settings):
+    alice, _ = users
+    path = token_path(alice)
+    settings.rate_limit_enabled = True
+    settings.rate_limit_login_failures = 2
+    assert client.post(path, headers=alice["headers"], json={"name": "missing"}).status_code == 422
+    secret = "sensitive-invalid-input"
+    invalid = client.post(path, headers=alice["headers"], json={"name": "invalid", "current_password": [secret]})
+    assert invalid.status_code == 422 and secret not in invalid.text
+    wrong = client.post(path, headers=alice["headers"], json={"name": "wrong", "current_password": "incorrect"})
+    assert wrong.status_code == 403 and wrong.json() == {"detail": "現在のパスワードが正しくありません"}
+    assert client.post("/user/login", json={"username": "alice", "password": "incorrect"}).status_code == 401
+    throttled = client.post(path, headers=alice["headers"], json={"name": "valid", "current_password": "password123"})
+    assert throttled.status_code == 429 and throttled.headers["Retry-After"]
+    assert client.get(path, headers=alice["headers"]).json() == []
+
+
+def test_logout_all_revokes_tokens_but_password_change_keeps_them(client, users):
+    alice, bob = users
+    alice_token = bearer(create_token(client, alice)["token"])
+    bob_token = bearer(create_token(client, bob)["token"])
+    owner = f"/user/{alice['id']}"
+    changed = client.post(f"{owner}/password", headers=alice["headers"], json={
+        "current_password": "password123", "new_password": "replacement-password",
+    })
+    assert changed.status_code == 200
+    current_session = bearer(changed.json()["access_token"])
+    rpc = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    mcp_headers = {**alice_token, "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25"}
+    assert client.get("/user/me", headers=alice_token).status_code == 200
+    assert client.post("/mcp", headers=mcp_headers, json=rpc).status_code == 200
+    assert client.get(token_path(alice), headers=current_session).json()
+    assert client.post(f"{owner}/logout-all", headers=current_session).status_code == 204
+    assert client.get("/user/me", headers=current_session).status_code == 401
+    assert client.get("/user/me", headers=alice_token).status_code == 401
+    assert client.post("/mcp", headers=mcp_headers, json=rpc).status_code == 401
+    assert client.get("/user/me", headers=bob_token).status_code == 200
+
+
+def test_inflight_token_creation_cannot_survive_logout_all(client, users, monkeypatch):
+    alice, _ = users
+
+    async def race():
+        started = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def verify(*args):
+            started.set()
+            await resume.wait()
+            return True
+
+        monkeypatch.setattr("app.services.user_service.verify_current_password", verify)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://testserver") as http:
+            async with asyncio.TaskGroup() as group:
+                create = group.create_task(http.post(token_path(alice), headers=alice["headers"], json={
+                    "name": "racing", "current_password": "password123",
+                }))
+                await asyncio.wait_for(started.wait(), timeout=5)
+                logout = await http.post(f"/user/{alice['id']}/logout-all", headers=alice["headers"])
+                assert logout.status_code == 204
+                resume.set()
+            assert create.result().status_code == 401
+
+    client.portal.call(race)
 
 
 def test_removed_routes_return_404(client, users):

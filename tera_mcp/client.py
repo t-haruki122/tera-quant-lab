@@ -12,6 +12,8 @@ from typing import Any, Protocol
 import httpx
 from mcp.server.mcpserver.exceptions import ToolError
 
+from app.clients.http_body import IDENTITY_ENCODING, ResponseBodyError, read_limited_body
+
 type JSONObject = dict[str, Any]
 
 
@@ -104,9 +106,13 @@ class TQLClient:
         if not ((method == "GET" and _GET_PATHS.fullmatch(path))
                 or (method == "POST" and legacy_login)):
             raise ToolError("読み取り専用 MCP で許可されていない API です。")
-        headers = {"Authorization": f"Bearer {token}"} if token else None
+        headers = {**IDENTITY_ENCODING, "Authorization": f"Bearer {token}"} if token else IDENTITY_ENCODING
         try:
-            return await self._http.request(method, path, params=params, json=body, headers=headers)
+            async with self._http.stream(method, path, params=params, json=body, headers=headers) as response:
+                content = await read_limited_body(response, 20 * 1024**2)
+                return httpx.Response(response.status_code, headers=response.headers, content=content)
+        except ResponseBodyError as exc:
+            raise ToolError(f"アプリからの{exc}") from None
         except httpx.RequestError:
             message = f"アプリに接続できません（TQL_BASE_URL={self._settings.base_url}）。サーバーが起動しているか確認してください。"
             raise ToolError(self._redact(message, token)) from None

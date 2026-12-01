@@ -39,7 +39,7 @@ export function closeAccountSettings() {
     byId('account-token-name').value = 'Claude Code';
     byId('account-token-expiry').value = '90';
     for (const id of ['account-current-password', 'account-new-password', 'account-confirm-password',
-        'account-delete-username', 'account-delete-password', 'account-import-file']) {
+        'account-delete-username', 'account-delete-password', 'account-import-file', 'account-token-password']) {
         byId(id).value = '';
     }
     byId('account-import-mode').value = 'merge';
@@ -152,8 +152,11 @@ async function createToken(event) {
         if (byId('account-token-create').disabled) return;
         const name = byId('account-token-name').value.trim();
         const expires_in_days = Number(byId('account-token-expiry').value) || null;
+        const passwordField = byId('account-token-password');
+        const current_password = passwordField.value;
+        passwordField.value = '';
         const { id, token } = await fetchAPI(tokensPath(user), {
-            method: 'POST', cache: 'no-store', body: JSON.stringify({ name, expires_in_days }),
+            method: 'POST', cache: 'no-store', body: JSON.stringify({ name, expires_in_days, current_password }),
         });
         if (session !== tokenPanelSession) return;
         createdTokenId = id;

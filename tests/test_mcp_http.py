@@ -49,6 +49,8 @@ def test_mcp_http_auth_and_origins(client, users, settings, monkeypatch, caplog)
 
     headers = {**bearer(valid), **RPC_HEADERS}
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    ambiguous_host = [*headers.items(), ("Host", "tql-lxc:8000"), ("Host", "other.invalid")]
+    assert client.post(ORIGIN + "/mcp", headers=ambiguous_host, json=body).status_code == 421
     assert client.post(ORIGIN + "/mcp", headers={**headers, "Origin": "https://foreign.invalid"}, json=body).status_code == 403
     with caplog.at_level(logging.DEBUG):
         allowed = client.post(ORIGIN + "/mcp/", headers={**headers, "Origin": ORIGIN, "X-Request-ID": valid}, json=body)

@@ -7,7 +7,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import create_access_token, require_authenticated_user, require_read_owner, require_user_owner
+from app.auth import (
+    check_current_password,
+    create_access_token,
+    require_authenticated_user,
+    require_read_owner,
+    require_user_owner,
+)
 from app.config import get_settings
 from app.database import get_db
 from app.models.db_models import User
@@ -41,6 +47,7 @@ from app.timeutil import utcnow
 from app.validation import SQLiteID, Symbol, fund_code
 
 router = APIRouter(prefix="/user", tags=["user"])
+REGISTRATION_DISABLED = "新規登録は無効になっています"
 
 
 def user_response(user: User, version: int | None = None) -> UserResponse:
@@ -55,19 +62,13 @@ def check_password_policy(password: str) -> None:
         raise HTTPException(400, str(e)) from e
 
 
-async def check_current_password(user: User, password: str, request: Request) -> None:
-    settings = get_settings()
-    ip = client_ip(request, settings)
-    if settings.rate_limit_enabled:
-        limiter.begin_login(ip, user.username, settings)
-    valid = await user_service.verify_current_password(user, password)
-    if settings.rate_limit_enabled:
-        limiter.finish_login(ip, user.username, settings, success=valid)
-    if not valid:
-        raise HTTPException(400, "現在のパスワードが正しくありません")
-
-
 # ========== ユーザー認証 ==========
+
+@router.get("/registration-status", summary="新規登録の可否を取得")
+async def registration_status(response: Response, db: AsyncSession = Depends(get_db)) -> dict[str, bool]:
+    response.headers["Cache-Control"] = "no-store"
+    return {"enabled": await user_service.registration_enabled(get_settings().registration_mode, db)}
+
 
 @router.post(
     "/register",
@@ -78,6 +79,8 @@ async def check_current_password(user: User, password: str, request: Request) ->
 async def register(req: UserRegisterRequest, request: Request, db: AsyncSession = Depends(get_db)):
     """ユーザー登録"""
     settings = get_settings()
+    if not await user_service.registration_enabled(settings.registration_mode, db):
+        raise HTTPException(403, REGISTRATION_DISABLED)
     if settings.rate_limit_enabled:
         limiter.register(client_ip(request, settings), settings)
     if not req.username or len(req.username) < 2:
@@ -85,8 +88,10 @@ async def register(req: UserRegisterRequest, request: Request, db: AsyncSession 
     check_password_policy(req.password)
 
     try:
-        user = await user_service.register_user(req.username, req.password, db)
+        user = await user_service.register_user(req.username, req.password, settings.registration_mode, db)
         return user_response(user)
+    except user_service.RegistrationDisabled:
+        raise HTTPException(403, REGISTRATION_DISABLED) from None
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
 
@@ -129,9 +134,8 @@ async def change_password(
 
 @router.post("/{user_id}/logout-all", status_code=204, summary="すべての端末からログアウト")
 async def logout_all(user: User = Depends(require_user_owner), db: AsyncSession = Depends(get_db)):
-    if await user_service.invalidate_tokens(user, db) is None:
+    if not await user_service.logout_all(user, db):
         require_authenticated_user(None)
-    await db.commit()
 
 
 @router.delete("/{user_id}", status_code=204, summary="アカウントを削除")
@@ -149,6 +153,7 @@ async def export_account(
     response: Response, user: User = Depends(require_user_owner), db: AsyncSession = Depends(get_db),
 ):
     response.headers["Content-Disposition"] = f'attachment; filename="watchlists-{utcnow().date()}.json"'
+    response.headers["Cache-Control"] = "no-store"
     return await user_backup_service.export_backup(user, db)
 
 
@@ -178,7 +183,7 @@ async def import_account(
     if (has_legacy_holdings != (backup.version in (2, 3))
             or (backup.version == user_backup_service.BACKUP_VERSION and has_removed_sections)):
         raise HTTPException(422, "バックアップの形式が正しくありません")
-    return await user_backup_service.import_backup(user.id, backup, mode, db)
+    return await user_backup_service.import_backup(user, backup, mode, db)
 
 
 @router.get(
@@ -305,7 +310,10 @@ async def list_csv(list_id: SQLiteID, user: User = Depends(require_user_owner), 
         raise HTTPException(404, str(e)) from e
     return Response(
         content, media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="watchlist-{list_id}-{utcnow().date()}.csv"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="watchlist-{list_id}-{utcnow().date()}.csv"',
+            "Cache-Control": "no-store",
+        },
     )
 
 

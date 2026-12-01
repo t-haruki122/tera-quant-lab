@@ -2,13 +2,14 @@
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import get_read_user, require_user_owner
+from app.auth import check_current_password, get_read_user, require_user_owner
 from app.database import get_db
 from app.models.db_models import APIToken, User
+from app.schemas.user import ConfirmPasswordRequest
 from app.services import api_token_service
 from app.timeutil import to_db, utc_iso
 from app.validation import SQLiteID
@@ -16,7 +17,7 @@ from app.validation import SQLiteID
 router = APIRouter(prefix="/user", tags=["user"])
 
 
-class CreateTokenRequest(BaseModel):
+class CreateTokenRequest(ConfirmPasswordRequest):
     name: str
     expires_in_days: Literal[30, 90, 365] | None = None
 
@@ -69,10 +70,11 @@ async def list_api_tokens(
 
 @router.post("/{user_id}/api-tokens", status_code=201, summary="APIトークンを作成")
 async def create_api_token(
-    body: CreateTokenRequest, response: Response, user: User = Depends(require_user_owner),
+    body: CreateTokenRequest, request: Request, response: Response, user: User = Depends(require_user_owner),
     db: AsyncSession = Depends(get_db),
 ) -> CreatedTokenResponse:
-    created = await api_token_service.create_token(user.id, body.name, body.expires_in_days, db)
+    await check_current_password(user, body.current_password, request, status_code=403)
+    created = await api_token_service.create_token(user, body.name, body.expires_in_days, db)
     if created is None:
         raise HTTPException(409, f"有効なAPIトークンは最大 {api_token_service.MAX_ACTIVE_TOKENS} 件まで作成できます")
     row, token = created

@@ -1,6 +1,7 @@
 """Sequential J-Quants V2 requests with a shared sliding-window limit."""
 
 import asyncio
+import json
 import re
 from collections import deque
 from collections.abc import Awaitable, Callable
@@ -13,6 +14,7 @@ from typing import Any
 
 import httpx
 
+from app.clients.http_body import IDENTITY_ENCODING, ResponseBodyError, read_limited_body
 from app.config import Settings
 
 type Record = dict[str, Any]
@@ -71,10 +73,10 @@ _DATE_WINDOW = re.compile(
 )
 
 
-def _outside_window(response: httpx.Response) -> bool:
+def _outside_window(body: bytes) -> bool:
     # Inspect the provider message for explicit date restrictions, but never retain or expose it.
     try:
-        payload = response.json()
+        payload = json.loads(body)
     except ValueError:
         return False
     message = payload.get("message") if isinstance(payload, dict) else None
@@ -112,21 +114,26 @@ class JQuantsClient:
     async def __aexit__(self, *_):
         await self._http.aclose()
 
-    async def _request(self, path: str, params: dict[str, str]) -> httpx.Response:
+    async def _request(self, path: str, params: dict[str, str]) -> bytes:
         for attempt in range(_ATTEMPTS):
             delay = 2**attempt
             async with self._limiter.slot(self._maximum, self._before_request):
                 try:
                     async with asyncio.timeout(30):
-                        response = await self._http.get(path, params=params)
+                        async with self._http.stream("GET", path, params=params, headers=IDENTITY_ENCODING) as response:
+                            status = response.status_code
+                            body = b""
+                            if status == 200 or (path == "fins/summary" and status in (400, 403)):
+                                body = await read_limited_body(response, 20 * 1024**2)
+                except ResponseBodyError as exc:
+                    raise JQuantsError(f"J-Quants の{exc}") from None
                 except (httpx.RequestError, TimeoutError):
                     error = JQuantsError("J-Quants に接続できませんでした")
                 else:
-                    status = response.status_code
                     if status == 200:
-                        return response
+                        return body
                     if status in (400, 403):
-                        outside_window = path == "fins/summary" and _outside_window(response)
+                        outside_window = path == "fins/summary" and _outside_window(body)
                         if status == 403:
                             raise JQuantsAuthError(
                                 "J-Quants の API キーまたは契約プランを確認してください (403)",
@@ -150,9 +157,9 @@ class JQuantsClient:
         rows: list[Record] = []
         seen: set[str] = set()
         while True:
-            response = await self._request(path, params)
+            body = await self._request(path, params)
             try:
-                payload = response.json()
+                payload = json.loads(body)
             except ValueError:
                 payload = None
             if not isinstance(payload, dict):

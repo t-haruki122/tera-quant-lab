@@ -71,8 +71,9 @@ async def export_backup(user: User, db: AsyncSession) -> UserBackupData:
     )
 
 
-async def import_backup(user_id: int, backup: UserBackup, mode: str, db: AsyncSession) -> ImportResult:
-    await user_service.lock_user_data(user_id, db)
+async def import_backup(user: User, backup: UserBackup, mode: str, db: AsyncSession) -> ImportResult:
+    user_id = user.id
+    await user_service.lock_user_data(user_id, db, token_version=user.token_version)
     if mode == "replace":
         await user_service.delete_user_data(user_id, db)
     lists, items, memos = await read_user_data(user_id, db)

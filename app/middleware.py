@@ -116,6 +116,8 @@ class RequestMiddleware:
                     headers["Cache-Control"] = "no-cache"
                 elif path in {"/mcp", "/mcp/"}:
                     headers["Cache-Control"] = "no-store"
+                elif path in {"/user/login", "/user/register"} or re.fullmatch(r"/user/[0-9]+/password", path):
+                    headers["Cache-Control"] = "no-store"
                 docs_html = (
                     status == 200
                     and path in self.docs_paths

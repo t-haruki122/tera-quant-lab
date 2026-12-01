@@ -9,6 +9,7 @@ from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode
 
 DEV_SECRET_KEY = "development-only-change-this-secret-key"
+RegistrationMode = Literal["first_user", "open", "closed"]
 SECRET_KEY_MESSAGE = "SECRET_KEY に既定値以外の32文字以上の秘密鍵を設定してください。"
 
 
@@ -20,6 +21,7 @@ class Settings(BaseSettings):
 
     # Authentication: override SECRET_KEY for every deployed instance.
     secret_key: str = Field(default=DEV_SECRET_KEY, min_length=1)
+    registration_mode: RegistrationMode = "first_user"
     access_token_expire_minutes: int = Field(default=1440, gt=0)
     user_import_max_bytes: int = Field(default=33_554_432, gt=0)
     watchlist_summary_concurrency: int = Field(default=8, gt=0)
@@ -119,11 +121,16 @@ class Settings(BaseSettings):
         return self.jquants_enabled and bool(self.jquants_api_key)
 
     def has_weak_secret(self) -> bool:
-        return self.secret_key == DEV_SECRET_KEY or len(self.secret_key) < 32
+        secret = self.secret_key.strip()
+        return secret == DEV_SECRET_KEY or len(secret) < 32
 
     def validate_startup(self) -> None:
-        if self.app_env == "production" and self.has_weak_secret():
+        if not self.has_weak_secret():
+            return
+        if self.app_env == "production":
             raise RuntimeError(f"APP_ENV=production: {SECRET_KEY_MESSAGE}")
+        if self.host.lower() not in {"127.0.0.1", "::1", "localhost"}:
+            raise RuntimeError(f"HOST={self.host}（ループバック以外）: {SECRET_KEY_MESSAGE}")
 
 
 @lru_cache

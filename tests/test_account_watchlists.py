@@ -391,6 +391,17 @@ def test_backup_replace_rolls_back_mid_import_failure(client, users, monkeypatch
     assert restored["memos"] == original["memos"]
 
 
+def test_backup_rejects_utc_overflow_before_replace(client, users):
+    alice, _ = users
+    put_memo(client, alice, "AAPL", "keep")
+    backup = exported(client, alice)
+    backup["memos"][0]["updated_at"] = "9999-12-31T23:59:59-01:00"
+    response = client.post(prefix(alice) + "/import?mode=replace", headers=alice["headers"], json=backup)
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "memos", 0, "updated_at"]
+    assert exported(client, alice)["memos"][0]["memo"] == "keep"
+
+
 def test_csv_quotes_fields_and_neutralizes_formulas(client, users, settings):
     alice, bob = users
     add_item(client, alice, "AAPL", ["+SUM(1,2)", 'quotes"'])

@@ -8,8 +8,8 @@ import { logoutUser, openAuthModal } from './auth.js';
 export async function fetchAPI(endpoint, options = {}, errorMessage = 'リクエストに失敗しました') {
     const { anonymous = false, responseType, ...requestOptions } = options;
     const requestUser = anonymous ? null : state.currentUser;
-    const cacheKey = (requestUser?.access_token || '') + endpoint + JSON.stringify(options);
     const useCache = (!options.method || options.method === 'GET') && options.cache !== 'no-store' && !responseType;
+    const cacheKey = useCache ? (requestUser?.access_token || '') + endpoint + JSON.stringify(options) : null;
 
     if (useCache) {
         const cached = cache.get(cacheKey);

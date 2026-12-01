@@ -4,9 +4,10 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, StrictInt
 
 from app.schemas.stock import StockSnapshot
+from app.timeutil import to_db
 from app.validation import Symbol
 
 # --- ユーザー ---
@@ -191,10 +192,21 @@ class BackupModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
+def validate_backup_timestamp(value: datetime) -> datetime:
+    try:
+        to_db(value)
+    except OverflowError:
+        raise ValueError("バックアップの日付をUTCに変換できません") from None
+    return value
+
+
+BackupTimestamp = Annotated[datetime, AfterValidator(validate_backup_timestamp)]
+
+
 class BackupItem(BackupModel):
     symbol: str
     tags: list[str]
-    added_at: datetime | None
+    added_at: BackupTimestamp | None
     # A migrated legacy holding may exceed the limits on new edits.
     shares: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
 
@@ -208,7 +220,7 @@ class BackupList(BackupModel):
 class BackupMemo(BackupModel):
     symbol: str
     memo: str | None
-    updated_at: datetime
+    updated_at: BackupTimestamp
 
 
 class BackupHolding(BackupModel):
@@ -217,7 +229,7 @@ class BackupHolding(BackupModel):
     avg_cost: Annotated[float, Field(ge=0, allow_inf_nan=False)]
     acquired_on: date | None
     note: Annotated[str, Field(max_length=2000)] | None
-    created_at: datetime
+    created_at: BackupTimestamp
     updated_at: datetime
 
 

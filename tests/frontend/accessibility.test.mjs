@@ -4,7 +4,7 @@ import test from 'node:test';
 import { assertAccessibleControls } from './helpers/a11y.mjs';
 import { fromRepo, pressKey } from './helpers/dom-shim.mjs';
 
-const { bindAuthEvents } = await fromRepo('frontend/js/auth.js');
+const { bindAuthEvents, refreshRegistrationStatus } = await fromRepo('frontend/js/auth.js');
 const { bindListEvents, renderListTable } =
     await fromRepo('frontend/js/list.js');
 const { loadFinancials } = await fromRepo('frontend/js/detail.js');
@@ -60,11 +60,15 @@ test('add-stock modal traps Tab in both directions and Escape restores focus', (
     assert.equal(document.activeElement, trigger);
 });
 
-test('user menu opens with native button keys and supports arrows and Escape', () => {
+test('user menu opens with native button keys and supports arrows and Escape', async () => {
+    state.currentUser = null;
+    globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ enabled: true }) });
     bindAuthEvents();
+    await refreshRegistrationStatus();
     const trigger = byId('account-btn');
     const menu = byId('account-menu');
     const items = [byId('guest-login'), byId('guest-register'), byId('account-menu-stats')];
+    for (const item of items) item.classList.remove('hidden');
     const hidden = byId('account-menu-logout');
     hidden.getClientRects = () => [];
     menu.querySelectorAll = () => [...items, hidden];

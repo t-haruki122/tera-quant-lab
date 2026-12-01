@@ -30,21 +30,21 @@ async def list_tokens(user_id: int, db: AsyncSession):
 
 
 async def create_token(
-    user_id: int, name: str, expires_in_days: int | None, db: AsyncSession,
+    user: User, name: str, expires_in_days: int | None, db: AsyncSession,
 ) -> tuple[APIToken, str] | None:
     from app.services.user_service import lock_user_data
 
     # SQLite serializes writers. Take the write lock before counting active tokens.
-    await lock_user_data(user_id, db)
+    await lock_user_data(user.id, db, token_version=user.token_version)
     now = to_db()
     count = await db.scalar(
-        select(func.count()).select_from(APIToken).where(APIToken.user_id == user_id, _active_at(now)),
+        select(func.count()).select_from(APIToken).where(APIToken.user_id == user.id, _active_at(now)),
     )
     if count is not None and count >= MAX_ACTIVE_TOKENS:
         return None
     token = TOKEN_PREFIX + secrets.token_urlsafe(32)
     row = APIToken(
-        user_id=user_id, name=name, token_hash=_hash(token), token_prefix=token[:12], created_at=now,
+        user_id=user.id, name=name, token_hash=_hash(token), token_prefix=token[:12], created_at=now,
         expires_at=now + timedelta(days=expires_in_days) if expires_in_days is not None else None,
     )
     db.add(row)
