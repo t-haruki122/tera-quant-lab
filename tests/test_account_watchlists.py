@@ -9,6 +9,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import jwt
+import pytest
 from sqlalchemy import make_url
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -174,7 +175,7 @@ def test_summary_caps_symbols_and_charges_once(client, users, settings, monkeypa
     assert complete == {
         "symbol": "AAPL", "tags": ["tag"], "name": "Company", "country": "US", "sector": "Tech",
         "price": 120, "currency": "USD", "market_cap": 1000, "mix_index": 8, "dividend_yield": 2,
-        "per": 4, "pbr": 2, "memo": None, "error": None, "shares": None, "pending": False,
+        "per": 4, "pbr": 2, "roe": None, "memo": None, "error": None, "shares": None, "pending": False,
         "value_jpy": None, "weight_pct": None, "warning": None,
     }
     assert error["symbol"] == "BAD" and error["memo"] == "retain memo"
@@ -250,8 +251,8 @@ def test_backup_replace_round_trip(client, users):
     assert client.put(path + "/items/AAPL/shares", headers=alice["headers"], json={"shares": 1.2345}).status_code == 200
     assert client.put(path + "/cash", headers=alice["headers"], json={"cash_jpy": 1_000_001}).status_code == 200
     backup = exported(client, alice)
-    assert set(backup) == {"version", "exported_at", "username", "lists", "memos", "alerts", "backtest_runs"}
-    assert backup["version"] == 4 and backup["username"] == "alice"
+    assert set(backup) == {"version", "exported_at", "username", "lists", "memos"}
+    assert backup["version"] == 5 and backup["username"] == "alice"
     assert backup["lists"][0]["cash_jpy"] == 1_000_001
     assert backup["lists"][0]["items"][0]["shares"] == 1.2345
     assert backup["exported_at"].endswith("Z")
@@ -259,7 +260,8 @@ def test_backup_replace_round_trip(client, users):
     imported = client.post(prefix(bob) + "/import?mode=replace", headers=bob["headers"], json=backup)
     assert imported.status_code == 200
     assert imported.json() == {
-        "imported": {"lists": 2, "items": 2, "tags": 3, "memos": 2, "holdings": 1, "alerts": 0, "backtest_runs": 0}, "skipped": [],
+        "imported": {"lists": 2, "items": 2, "tags": 3, "memos": 2, "holdings": 1},
+        "ignored": {}, "skipped": [],
     }
     copy = exported(client, bob)
     assert copy["username"] == "bob"
@@ -286,14 +288,71 @@ def test_backup_merge_and_skipped_symbols(client, users):
     path = prefix(alice) + "/import"
     response = client.post(path, headers=alice["headers"], json=backup)
     assert response.status_code == 200
-    assert response.json()["imported"] == {"lists": 0, "items": 1, "tags": 1, "memos": 1, "holdings": 0, "alerts": 0, "backtest_runs": 0}
+    assert response.json()["imported"] == {"lists": 0, "items": 1, "tags": 1, "memos": 1, "holdings": 0}
     assert [entry["entry"] for entry in response.json()["skipped"]] == ["マイリスト / A/B", "  ", "メモ / M/S"]
     merged = exported(client, alice)
     assert [item["tags"] for item in merged["lists"][0]["items"]] == [["keep", "new"], []]
     assert [memo["memo"] for memo in merged["memos"]] == ["keep", "source"]
     assert client.post(path, headers=alice["headers"], json=backup).json()["imported"] == dict.fromkeys(
-        ("lists", "items", "tags", "memos", "holdings", "alerts", "backtest_runs"), 0,
+        ("lists", "items", "tags", "memos", "holdings"), 0,
     )
+
+
+@pytest.mark.parametrize("version", [1, 4])
+def test_import_legacy_backup_ignores_removed_sections(client, users, version):
+    alice, bob = users
+    add_item(client, alice, "AAPL", ["長期"])
+    put_memo(client, alice, "AAPL", "メモ")
+    backup = exported(client, alice)
+    backup["version"] = version
+    ignored = {}
+    if version == 4:
+        backup["alerts"] = [{"symbol": "AAPL", "kind": "above"}, {"obsolete": True}]
+        backup["backtest_runs"] = [{"name": "旧保存結果", "kind": "single", "result": {}}]
+        ignored = {"alerts": 2, "backtest_runs": 1}
+    for mode in ("merge", "replace"):
+        response = client.post(prefix(bob) + "/import", params={"mode": mode}, headers=bob["headers"], json=backup)
+        assert response.status_code == 200, response.text
+        assert response.json() == {
+            "imported": {"lists": int(mode == "replace"), "items": 1, "tags": 1, "memos": 1, "holdings": 0},
+            "ignored": ignored,
+            "skipped": [],
+        }
+        restored = exported(client, bob)
+        assert restored["version"] == 5
+        assert set(restored) == {"version", "exported_at", "username", "lists", "memos"}
+        assert restored["lists"] == backup["lists"] and restored["memos"] == backup["memos"]
+
+
+@pytest.mark.parametrize("version", [2, 3])
+def test_import_legacy_holdings_uses_default_list_and_sums_shares(client, users, version):
+    alice, _ = users
+    base = list_path(alice)
+    headers = alice["headers"]
+    client.post(base + "/items", headers=headers, json={"symbol": "AAPL", "tags": ["長期"]})
+    client.put(base + "/items/AAPL/shares", headers=headers, json={"shares": 1.25})
+    now = utc_iso()
+    holdings = [{"symbol": symbol, "shares": shares, "avg_cost": 123, "acquired_on": "2026-11-25",
+                 "note": "移行対象外", "created_at": now, "updated_at": now}
+                for symbol, shares in [("aapl", 2.5), ("MSFT", 3), ("MSFT", 0.25)]]
+    payload = {"version": version, "username": "旧バックアップ", "exported_at": now,
+               "lists": [], "memos": [], "holdings": holdings, "alerts": []}
+    if version == 3:
+        payload["backtest_runs"] = []
+    url = prefix(alice) + "/import"
+    response = client.post(url, headers=headers, json=payload)
+    assert response.status_code == 200, response.text
+    assert response.json()["imported"]["holdings"] == 3
+    detail = client.get(base, headers=headers).json()
+    assert detail["items"] == [
+        {"symbol": "AAPL", "tags": ["長期"], "shares": 3.75},
+        {"symbol": "MSFT", "tags": [], "shares": 3.25},
+    ]
+    assert client.post(url + "?mode=replace", headers=headers, json=payload).status_code == 200
+    backup = exported(client, alice)
+    assert "holdings" not in backup and len(backup["lists"]) == 1
+    assert [item["shares"] for item in backup["lists"][0]["items"]] == [2.5, 3.25]
+    assert all("avg_cost" not in item and "note" not in item for item in backup["lists"][0]["items"])
 
 
 def test_backup_size_and_schema(client, users, settings):
@@ -304,7 +363,7 @@ def test_backup_size_and_schema(client, users, settings):
         response = client.post(path, headers=alice["headers"], content=payload)
         assert response.status_code == 422
         assert response.json()["detail"][0]["msg"] == "バックアップの形式が正しくありません"
-    for invalid in (dict(backup, version="1"), dict(backup, extra=True), dict(backup, version=5), dict(backup, holdings=[])):
+    for invalid in (dict(backup, version="1"), dict(backup, extra=True), dict(backup, version=6), dict(backup, alerts=[]), dict(backup, holdings=[])):
         assert client.post(path, headers=alice["headers"], json=invalid).status_code == 422
     settings.user_import_max_bytes = 100
     response = client.post(path, headers=alice["headers"], content=iter([b"x" * 50, b"x" * 51]))
@@ -330,6 +389,17 @@ def test_backup_replace_rolls_back_mid_import_failure(client, users, monkeypatch
     restored = exported(client, alice)
     assert restored["lists"] == original["lists"]
     assert restored["memos"] == original["memos"]
+
+
+def test_backup_rejects_utc_overflow_before_replace(client, users):
+    alice, _ = users
+    put_memo(client, alice, "AAPL", "keep")
+    backup = exported(client, alice)
+    backup["memos"][0]["updated_at"] = "9999-12-31T23:59:59-01:00"
+    response = client.post(prefix(alice) + "/import?mode=replace", headers=alice["headers"], json=backup)
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "memos", 0, "updated_at"]
+    assert exported(client, alice)["memos"][0]["memo"] == "keep"
 
 
 def test_csv_quotes_fields_and_neutralizes_formulas(client, users, settings):

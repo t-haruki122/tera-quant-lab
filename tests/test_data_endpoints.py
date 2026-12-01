@@ -7,10 +7,8 @@ from fastapi.testclient import TestClient
 from app import main
 from app.auth import create_access_token
 from app.config import Settings
-from app.routers import backtest, stock
+from app.routers import stock
 from app.services import forex_service, stock_service
-
-BACKTEST_BODY = {"symbol": "7203.T", "start_date": "2024-01-01", "end_date": "2024-02-01"}
 
 
 @pytest.mark.parametrize(("path", "message"), [
@@ -88,11 +86,9 @@ def test_user_symbols_and_path_ids(client, users):
 def data_services(monkeypatch):
     forex = AsyncMock(return_value={"pair": "USDJPY=X", "rate": 150, "timestamp": "2026-11-26"})
     history = AsyncMock(return_value={"symbol": "X", "history": []})
-    job = AsyncMock(return_value={"ok": True})
     monkeypatch.setattr(forex_service, "get_exchange_rate", forex)
     monkeypatch.setattr(stock_service, "get_history", history)
-    monkeypatch.setattr(backtest, "_run_job", job)
-    return forex, history, job
+    return forex, history
 
 
 def test_data_limit_ip_retry_after_and_health_exemption(client, settings, data_services):
@@ -107,7 +103,6 @@ def test_data_limit_ip_retry_after_and_health_exemption(client, settings, data_s
     assert limited.json() == {"detail": "試行回数が多すぎます。しばらくしてから再試行してください。"}
     data_services[1].assert_not_called()
     assert all(client.get("/health").status_code == 200 for _ in range(3))
-    assert client.get("/backtest/strategies").status_code == 200
     other = TestClient(main.app, client=("203.0.113.20", 30000))
     try:
         assert other.get("/stock/X/history").status_code == 200
@@ -120,14 +115,12 @@ def test_data_limit_buckets_for_verified_users_and_anonymous_clients(client, use
     settings.rate_limit_data_requests = 1
     alice, bob = (user["headers"] for user in users)
     assert client.get("/forex/USDJPY", headers=alice).status_code == 200
-    assert client.post("/backtest/run", headers=alice, json=BACKTEST_BODY).status_code == 429
-    grid = {**BACKTEST_BODY, "grid": {"short_window": [10, 20]}}
-    assert client.post("/backtest/grid", headers=bob, json=grid).status_code == 200
+    assert client.get("/stock/X/history", headers=alice).status_code == 429
+    assert client.get("/stock/X/history", headers=bob).status_code == 200
     assert client.get("/forex/USDJPY", headers=bob).status_code == 429
     assert client.get("/forex/USDJPY", headers={"Authorization": "Bearer invalid"}).status_code == 200
     assert client.get("/stock/X/history", headers={"Authorization": f"Bearer {create_access_token(99)}"}).status_code == 429
-    assert client.post("/backtest/run", json=BACKTEST_BODY).status_code == 429
-    data_services[2].assert_awaited_once()
+    assert client.get("/stock/X/history").status_code == 429
 
 
 def test_disabled_data_limit(client, settings, data_services):

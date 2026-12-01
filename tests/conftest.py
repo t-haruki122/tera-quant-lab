@@ -22,12 +22,17 @@ DB_STAMP = file_stamp(REAL_DB)
 _bootstrap = TemporaryDirectory(prefix="tql-pytest-")
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{Path(_bootstrap.name).as_posix()}/bootstrap.db"
 os.environ["SECRET_KEY"] = "pytest-private-secret-key-not-the-development-default-123456789"
+os.environ["HOST"] = "127.0.0.1"
+os.environ["REGISTRATION_MODE"] = "first_user"
 os.environ["RATE_LIMIT_ENABLED"] = "false"
 os.environ["CORS_ORIGINS"] = ""
 os.environ["DOCS_ENABLED"] = "true"
 os.environ["YFINANCE_CACHE_DIR"] = ""
 os.environ["CACHE_WARM_ENABLED"] = "false"
+os.environ["PORTFOLIO_SNAPSHOTS_ENABLED"] = "false"
 os.environ["SYMBOL_DIRECTORY_ENABLED"] = "false"
+os.environ["JQUANTS_API_KEY"] = ""
+os.environ["JQUANTS_ENABLED"] = "true"
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -110,7 +115,8 @@ def client(monkeypatch, settings):
 
 
 @pytest.fixture
-def users(client):
+def users(client, settings):
+    settings.registration_mode = "open"
     result = []
     for name in ("alice", "bob"):
         response = client.post("/user/register", json={"username": name, "password": "password123"})

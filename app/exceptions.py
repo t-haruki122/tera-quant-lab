@@ -8,6 +8,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette._utils import get_route_path
 from starlette.exceptions import HTTPException
 
 INTERNAL_ERROR = "サーバー内部でエラーが発生しました。しばらくしてから再試行してください。"
@@ -130,7 +131,10 @@ def register_exception_handlers(app: FastAPI):
                 message = f"{field} は次のいずれかを指定してください: {choices}"
             else:
                 message = f"{field} の値が正しくありません" if isinstance(field, str) else "入力内容が正しくありません"
-            errors.append({"type": kind, "loc": error["loc"], "msg": message, "input": error.get("input")})
+            item = {"type": kind, "loc": error["loc"], "msg": message}
+            if not (get_route_path(request.scope).startswith("/user/") and error["loc"][:1] == ("body",)):
+                item["input"] = error.get("input")
+            errors.append(item)
         return JSONResponse(status_code=422, content={"detail": json_safe(jsonable_encoder(errors))})
 
     @app.exception_handler(HTTPException)

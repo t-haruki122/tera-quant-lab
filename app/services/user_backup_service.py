@@ -4,7 +4,7 @@ import csv
 import io
 import json
 import re
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import UTC
 from decimal import Decimal
 from math import isfinite
@@ -12,13 +12,8 @@ from math import isfinite
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import get_settings
-from app.models.db_models import CompanyProfile, PriceAlert, StockMemo, User, UserList, UserListItem
-from app.schemas.backtest import SaveRunRequest
-from app.schemas.investments import AlertResponse
+from app.models.db_models import CompanyProfile, StockMemo, User, UserList, UserListItem
 from app.schemas.user import (
-    BackupAlert,
-    BackupBacktestRun,
     BackupItem,
     BackupList,
     BackupMemo,
@@ -28,12 +23,12 @@ from app.schemas.user import (
     UserBackup,
     UserBackupData,
 )
-from app.services import backtest_runs_service, price_alert_service, user_service
+from app.services import user_service
 from app.services.watchlist_service import get_list_memos
 from app.timeutil import to_db, utcnow
 from app.validation import normalize_symbol
 
-BACKUP_VERSION = 4
+BACKUP_VERSION = 5
 
 
 async def read_user_data(user_id: int, db: AsyncSession):
@@ -73,26 +68,14 @@ async def export_backup(user: User, db: AsyncSession) -> UserBackupData:
             BackupMemo(symbol=memo.symbol, memo=memo.memo, updated_at=memo.updated_at.replace(tzinfo=UTC))
             for memo in memos.values()
         ],
-        alerts=[
-            BackupAlert.model_validate(AlertResponse.model_validate(row).model_dump(exclude={"id"}))
-            for row in await price_alert_service.alerts_for_user(user.id, db)
-        ],
-        backtest_runs=[
-            BackupBacktestRun.model_validate(dict(
-                name=row.name, kind=row.kind, request=row.request, result=row.result,
-                created_at=row.created_at.replace(tzinfo=UTC), note=row.note,
-            ))
-            for row in await backtest_runs_service.list_runs(user.id, db, full=True)
-        ],
     )
 
 
-async def import_backup(user_id: int, backup: UserBackup, mode: str, db: AsyncSession) -> ImportResult:
-    await user_service.lock_user_data(user_id, db)
+async def import_backup(user: User, backup: UserBackup, mode: str, db: AsyncSession) -> ImportResult:
+    user_id = user.id
+    await user_service.lock_user_data(user_id, db, token_version=user.token_version)
     if mode == "replace":
-        await user_service.delete_user_data(
-            user_id, db, include_alerts=backup.version >= 2, include_backtests=backup.version >= 3,
-        )
+        await user_service.delete_user_data(user_id, db)
     lists, items, memos = await read_user_data(user_id, db)
     by_name = {}
     for lst in lists:
@@ -163,40 +146,16 @@ async def import_backup(user_id: int, backup: UserBackup, mode: str, db: AsyncSe
         memo.updated_at = to_db(source_memo.updated_at)
         counts.memos += 1
 
-    result = ImportResult(imported=counts, skipped=skipped)
+    ignored = {
+        name: len(entries)
+        for name, entries in (("alerts", backup.alerts), ("backtest_runs", backup.backtest_runs))
+        if entries
+    }
+    result = ImportResult(imported=counts, ignored=ignored, skipped=skipped)
     if backup.holdings:
         await import_legacy_holdings(user_id, backup, items, result, db)
-    if backup.version >= 2:
-        await import_alerts(user_id, backup, result, db)
-    if backup.version >= 3:
-        await import_backtests(user_id, backup, result, db)
     await db.commit()
     return result
-
-
-async def import_backtests(user_id: int, backup: UserBackup, result: ImportResult, db: AsyncSession) -> None:
-    existing = await backtest_runs_service.list_runs(user_id, db, full=True)
-    maximum = get_settings().backtest_max_saved_runs
-    for source in backup.backtest_runs:
-        try:
-            validated = SaveRunRequest.model_validate(source.model_dump(exclude={"created_at"}))
-            row = backtest_runs_service.make_run(user_id, validated, created_at=source.created_at)
-        except ValueError:
-            result.skipped.append(SkippedEntry(entry=source.name, reason="バックテストの設定または結果の形式・サイズが正しくありません。"))
-            continue
-        if any((item.name, item.kind, item.created_at, item.note, item.request, item.result)
-               == (row.name, row.kind, row.created_at, row.note, row.request, row.result) for item in existing):
-            result.skipped.append(SkippedEntry(entry=row.name, reason="同じバックテストが保存済みです。"))
-        elif len(existing) >= maximum:
-            result.skipped.append(SkippedEntry(entry=row.name, reason="バックテストの保存上限に達しています。"))
-        else:
-            db.add(row)
-            existing.append(row)
-            result.imported.backtest_runs += 1
-
-
-def alert_key(alert: PriceAlert | BackupAlert) -> tuple[str, str, float, bool, str | None]:
-    return alert.symbol, alert.kind, alert.threshold, alert.enabled, alert.note
 
 
 async def import_legacy_holdings(user_id: int, backup: UserBackup, items, result: ImportResult, db: AsyncSession) -> None:
@@ -230,34 +189,9 @@ async def import_legacy_holdings(user_id: int, backup: UserBackup, items, result
         result.imported.holdings += 1
 
 
-async def import_alerts(user_id: int, backup: UserBackup, result: ImportResult, db: AsyncSession) -> None:
-    settings = get_settings()
-    alerts = await price_alert_service.alerts_for_user(user_id, db)
-    existing = Counter(alert_key(alert) for alert in alerts)
-    for alert in backup.alerts:
-        key = alert_key(alert)
-        if existing[key]:
-            existing[key] -= 1
-        elif len(alerts) + result.imported.alerts >= settings.price_alert_max_per_user:
-            result.skipped.append(SkippedEntry(
-                entry=f"価格アラート / {alert.symbol}", reason="価格アラートの登録上限に達しています。",
-            ))
-        else:
-            data = alert.model_dump()
-            data.update(
-                created_at=to_db(alert.created_at),
-                last_triggered_at=to_db(alert.last_triggered_at) if alert.last_triggered_at else None,
-            )
-            if (alert.kind == "change_pct" and alert.last_triggered_at
-                    and "last_triggered_market_date" not in alert.model_fields_set):
-                data["last_triggered_market_date"] = to_db(alert.last_triggered_at).date()
-            db.add(PriceAlert(user_id=user_id, **data))
-            result.imported.alerts += 1
-
-
 def csv_cell(value: str | None) -> str:
     text = value or ""
-    # Mirror the quoted tab prefix used by the backtest CSV.
+    # Neutralize spreadsheet formulas before CSV quoting.
     if text.startswith(("\t", "\r", "\n")) or re.match(r"^[\s\x00-\x1f]*[=+@＝＋－＠-]", text):
         return "\t" + text
     return text

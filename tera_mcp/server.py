@@ -3,7 +3,7 @@
 import asyncio
 import re
 from datetime import timedelta
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 from urllib.parse import quote
 
 from mcp.server.mcpserver import MCPServer
@@ -12,7 +12,15 @@ from mcp_types import ToolAnnotations
 from pydantic import Field
 
 from app.timeutil import utcnow
-from app.validation import HistoryInterval, SQLiteID, normalize_symbol, shift_years
+from app.validation import (
+    PORTFOLIO_HISTORY_MAX_DAYS,
+    HistoryInterval,
+    RiskPeriod,
+    SQLiteID,
+    fund_code,
+    normalize_symbol,
+    shift_years,
+)
 from tera_mcp.client import JSONObject, ToolClient
 
 INSTRUCTIONS = """\
@@ -20,10 +28,12 @@ INSTRUCTIONS = """\
 株価指数、為替、商品、金利などの市況の確認には get_market_overview を使ってください。各指標の as_of と stale を確認してください。
 データは利用者のローカルアプリに由来します。yfinance などから取得したキャッシュには遅延や欠損があり得ます。
 stale と cached_at を確認し、数値を引用するときは銘柄と日付を添えてください。
+株価水準を評価するときは、ミックス指数に加えて ROE と get_peer_comparison の業種内の中央値・順位を確認してください。
 赤字や債務超過などで PER または PBR が 0 以下の場合、mix_index は null です。利益が極端に小さい場合、PER は非常に大きくなります。
-保有株数・現金・構成比は get_watchlist で取得できます。取得原価・損益は設計上記録しません。集計の除外銘柄も確認してください。
-分析、論点整理、リスクの指摘を行い、売買の最終判断は利用者が行う前提で答えてください。
-読み取り専用です。書き込み操作はできません。バックテストの実行結果は保存されません。
+投資信託は FUND-<協会コード> を使ってください。get_stock で基準価額（1万口あたり）を取得できます。
+保有株数・口数（shares）・現金・資産クラス別の構成比は get_watchlist で取得できます。取得原価・損益は設計上記録しません。集計の除外銘柄も確認してください。
+ポートフォリオのリスクを尋ねられたら get_portfolio_risk を使用し、期間・観測数・代替指標と銘柄別の data_notes にあるデータ品質の注意事項を伝えてください。過去の値動きから得た参考値として扱い、投資判断は勧めないでください。
+読み取り専用です。書き込み操作はできません。
 """
 
 LOCAL_READ = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)
@@ -62,16 +72,6 @@ def _price_summary(bars: list[JSONObject]) -> JSONObject:
     }
 
 
-def _compact_backtest(result: JSONObject) -> JSONObject:
-    compact = dict(result)
-    if isinstance(curve := result.get("equity_curve"), list):
-        compact["equity_curve"] = _sample(curve, 100)
-    if isinstance(trades := result.get("trades"), list):
-        compact["trade_count"] = len(trades)
-        compact["trades"] = trades[-20:]
-    return compact
-
-
 def create_server(client: ToolClient) -> MCPServer[None]:
     server: MCPServer[None] = MCPServer("tera-quant-lab", instructions=INSTRUCTIONS, log_level="WARNING")
 
@@ -80,25 +80,50 @@ def create_server(client: ToolClient) -> MCPServer[None]:
         """ログイン中の利用者のウォッチリスト一覧と既定のリスト ID を取得します。"""
         return await client.get_user("/lists")
 
-    @server.tool(annotations=MARKET_READ)
-    async def get_watchlist(list_id: SQLiteID | None = None) -> dict[str, Any]:
-        """ウォッチリストの株価、指標、タグ、メモ、保有株数、円換算評価額、現金と構成比を取得します。ID を省略すると既定のリストを使います。"""
+    async def resolve_list(list_id: int | None) -> int:
         if list_id is None:
             list_id = (await list_watchlists()).get("default_list_id")
             if list_id is None:
                 raise ToolError("既定のウォッチリストがありません。")
-        return await client.get_user(f"/lists/{list_id}/summary")
+        return list_id
+
+    @server.tool(annotations=MARKET_READ)
+    async def get_watchlist(list_id: SQLiteID | None = None) -> dict[str, Any]:
+        """ウォッチリストの株価・基準価額、保有株数・口数、円換算評価額、現金、資産クラス別構成比、指標、タグ、メモを取得します。ID を省略すると既定のリストを使います。"""
+        return await client.get_user(f"/lists/{await resolve_list(list_id)}/summary")
+
+    @server.tool(annotations=MARKET_READ)
+    async def get_portfolio_risk(list_id: SQLiteID | None = None, period: RiskPeriod = "1y") -> dict[str, Any]:
+        """現在の保有比率で年率変動率、最大ドローダウン、過去分布による VaR、感応度、相関を取得します。"""
+        result = await client.get_user(f"/lists/{await resolve_list(list_id)}/risk", params={"period": period})
+        matrix = result.pop("correlation")
+        symbols, values = matrix["symbols"], matrix["values"]
+        pairs = [
+            {"symbols": [symbols[i], symbols[j]], "correlation": value}
+            for i, row in enumerate(values) for j, value in enumerate(row) if i < j and value is not None
+        ]
+        pairs.sort(key=lambda pair: -abs(pair["correlation"]))
+        result["top_correlations"] = pairs[:12]
+        result["correlation_omitted_count"] = matrix["omitted_count"]
+        for field, limit in (("holdings", 30), ("notes", 25)):
+            result[f"{field}_omitted_count"] = max(0, len(result[field]) - limit)
+            result[field] = result[field][:limit]
+        return result
 
     @server.tool(annotations=LOCAL_READ)
-    async def get_price_alerts() -> dict[str, Any]:
-        """設定済みの価格アラートと履歴情報を取得します。"""
-        return await client.get_user("/alerts")
+    async def get_portfolio_history(
+        list_id: SQLiteID, days: Annotated[int, Field(ge=1, le=PORTFOLIO_HISTORY_MAX_DAYS)] = 365,
+    ) -> dict[str, Any]:
+        """JST 日付ごとの評価額と現金を取得します。121 件以上の記録は両端を含む最大 120 点に間引きます。"""
+        result = await client.get_user(f"/lists/{list_id}/history", params={"days": str(days)})
+        rows = result["history"]
+        return {**result, "point_count": len(rows), "history": _sample(rows, 120)}
 
     @server.tool(annotations=MARKET_READ)
     async def search_symbols(
         query: str, limit: Annotated[int, Field(ge=1, le=20)] = 10,
     ) -> dict[str, Any]:
-        """会社名や銘柄コードから日本株・米国株のティッカーを検索します。"""
+        """名前や銘柄・協会コードから株式と投資信託のシンボルを検索します。"""
         query = query.strip()
         if not 1 <= len(query) <= 50:
             raise ToolError("検索語は前後の空白を除いて1〜50文字で指定してください。")
@@ -108,10 +133,13 @@ def create_server(client: ToolClient) -> MCPServer[None]:
     async def get_stock(symbol: str) -> dict[str, Any]:
         """銘柄の現在株価、企業プロフィール、PER・PBR などの投資指標を取得します。
 
+        投資信託（FUND-<協会コード>）は基準価額、統計、蓄積済みの日次履歴を取得します。
         indicators.debt_to_equity はパーセント単位です（133.16 は 133.16%）。
         """
         symbol = _symbol(symbol)
         path = f"/stock/{quote(symbol, safe='')}"
+        if fund_code(symbol) is not None:
+            return await client.get(f"{path}/fund")
         parts = {"price": path, "profile": f"{path}/profile", "indicators": f"{path}/indicators"}
 
         async def fetch_part(url: str) -> JSONObject:
@@ -139,6 +167,21 @@ def create_server(client: ToolClient) -> MCPServer[None]:
         if include_history:
             result["history"] = await client.get(f"{path}/history")
         return result
+
+    @server.tool(annotations=MARKET_READ)
+    async def get_jp_financials(symbol: str) -> dict[str, Any]:
+        """日本株の J-Quants 決算短信サマリーを取得します。無料プランでは12週間遅れのデータです。"""
+        return await client.get(f"/stock/{quote(_symbol(symbol), safe='')}/jq-financials")
+
+    @server.tool(annotations=MARKET_READ)
+    async def get_peer_comparison(symbol: str) -> dict[str, Any]:
+        """同業種での ROE・PER・PBR などの中央値、順位、比較件数と最大10社の情報を取得します。"""
+        return await client.get(f"/stock/{quote(_symbol(symbol), safe='')}/peers")
+
+    @server.tool(annotations=MARKET_READ)
+    async def get_valuation_history(symbol: str) -> dict[str, Any]:
+        """最大5期の年次 PER・PBR、現在の指標、過去の最小値・中央値・最大値を取得します。"""
+        return await client.get(f"/stock/{quote(_symbol(symbol), safe='')}/valuation-history")
 
     @server.tool(annotations=MARKET_READ)
     async def get_price_history(
@@ -180,46 +223,5 @@ def create_server(client: ToolClient) -> MCPServer[None]:
         if not re.fullmatch(r"[A-Z]{6}(?:=X)?", pair):
             raise ToolError("為替ペアは USDJPY または USDJPY=X のように英字6文字で指定してください")
         return await client.get(f"/forex/{quote(pair, safe='')}")
-
-    @server.tool(annotations=LOCAL_READ)
-    async def list_backtest_strategies() -> dict[str, Any]:
-        """バックテストで利用できる戦略、パラメーター、評価指標を取得します。"""
-        return await client.get("/backtest/strategies")
-
-    @server.tool(annotations=MARKET_READ)
-    async def run_backtest(
-        symbol: str,
-        start_date: str,
-        end_date: str,
-        strategy: str = "sma_cross",
-        params: JSONObject | None = None,
-        interval: HistoryInterval = "1d",
-        execution: Literal["next_open", "close"] = "next_open",
-        fee_rate: Annotated[float, Field(ge=0, le=0.1)] = 0,
-        slippage_bps: Annotated[float, Field(ge=0, le=1000)] = 0,
-        initial_capital: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 1_000_000,
-        eps_lag_days: Annotated[int, Field(ge=0, le=730)] = 90,
-        risk_free: Annotated[float, Field(ge=-0.5, le=1)] = 0,
-    ) -> dict[str, Any]:
-        """指定した銘柄と戦略でバックテストを計算します。日付は YYYY-MM-DD 形式で、実行結果は保存されません。"""
-        result = await client.run_backtest({
-            "symbol": _symbol(symbol), "start_date": start_date, "end_date": end_date,
-            "strategy": strategy, "params": params if params is not None else {}, "interval": interval,
-            "execution": execution, "fee_rate": fee_rate, "slippage_bps": slippage_bps,
-            "initial_capital": initial_capital, "eps_lag_days": eps_lag_days, "risk_free": risk_free,
-        })
-        return _compact_backtest(result)
-
-    @server.tool(annotations=LOCAL_READ)
-    async def list_saved_backtests() -> dict[str, Any]:
-        """ログイン中の利用者が保存したバックテストの一覧と成績の概要を取得します。"""
-        return await client.get_saved_run()
-
-    @server.tool(annotations=LOCAL_READ)
-    async def get_saved_backtest(run_id: SQLiteID) -> dict[str, Any]:
-        """保存したバックテストの詳細を取得します。資産曲線は最大100点、約定履歴は保存分の末尾20件までです。"""
-        data = await client.get_saved_run(f"/{run_id}")
-        data["result"] = _compact_backtest(data["result"])
-        return data
 
     return server

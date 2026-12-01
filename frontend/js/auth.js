@@ -11,16 +11,42 @@ import { createDialog } from './dialog.js';
 
 const authDialog = createDialog('auth-modal-overlay');
 const byId = id => document.getElementById(id);
+let registrationEnabled = false;
+let statusRequest = 0;
+
+function setRegistrationEnabled(enabled) {
+    registrationEnabled = enabled;
+    const register = byId('guest-register');
+    register.classList.toggle('hidden', !enabled);
+    byId('auth-toggle').classList.toggle('hidden', !enabled);
+    if (!enabled && document.activeElement === register) byId('guest-login').focus();
+    if (!enabled && state.authMode === 'register' && !byId('auth-modal-overlay').classList.contains('hidden')) {
+        openAuthModal('login');
+    }
+}
+
+export async function refreshRegistrationStatus() {
+    const request = ++statusRequest;
+    let enabled = false;
+    try {
+        const status = await fetchAPI('/user/registration-status', { anonymous: true, cache: 'no-store' });
+        enabled = status?.enabled === true;
+    } catch {
+        // Login remains available if registration status cannot be fetched.
+    }
+    if (request === statusRequest) setRegistrationEnabled(enabled);
+}
 
 function menuItems() {
     return [...byId('account-menu').querySelectorAll('[role="menuitem"]')]
-        .filter(item => !item.disabled && item.getClientRects().length);
+        .filter(item => !item.disabled && !item.classList.contains('hidden') && item.getClientRects().length);
 }
 
 function openAccountMenu(last = false) {
     byId('account-menu').classList.remove('hidden');
     byId('account-btn').setAttribute('aria-expanded', 'true');
     menuItems().at(last ? -1 : 0)?.focus();
+    if (!state.currentUser) void refreshRegistrationStatus();
 }
 
 export function closeAccountMenu(restoreFocus = false) {
@@ -67,8 +93,8 @@ export function updateAccountUI() {
     const accountBtn = document.getElementById('account-btn');
 
     document.getElementById('list-description').textContent = state.currentUser
-        ? '株数と現金を入力すると、評価額と構成比を表示します。'
-        : 'ログインすると、株数や現金を入力して評価額と構成比を確認できます。';
+        ? '株数・口数や現金を入力すると、評価額と構成比を表示します。'
+        : 'ログインすると、株数・口数や現金を入力して評価額と構成比を確認できます。';
     if (state.currentUser) {
         btnLabel.textContent = state.currentUser.username;
         menuUser.classList.remove('hidden');
@@ -91,10 +117,12 @@ export function updateAccountUI() {
 
 // ===== Auth Modal =====
 export function openAuthModal(mode, opener) {
+    if (mode === 'register' && !registrationEnabled) mode = 'login';
     state.authMode = mode;
     closeAccountMenu();
     document.getElementById('auth-username').value = '';
     document.getElementById('auth-password').value = '';
+    byId('auth-password').setAttribute('autocomplete', mode === 'register' ? 'new-password' : 'current-password');
     document.getElementById('auth-error').classList.add('hidden');
 
     if (mode === 'login') {
@@ -118,10 +146,12 @@ export function closeAuthModal() {
 
 export function toggleAuthMode(e) {
     e.preventDefault();
+    if (!registrationEnabled) return;
     openAuthModal(state.authMode === 'login' ? 'register' : 'login');
 }
 
 export async function submitAuth() {
+    const mode = state.authMode;
     const username = document.getElementById('auth-username').value.trim();
     const password = document.getElementById('auth-password').value;
     const errorEl = document.getElementById('auth-error');
@@ -132,7 +162,7 @@ export async function submitAuth() {
         return;
     }
 
-    if (state.authMode === 'register' && password.length < 8) {
+    if (mode === 'register' && password.length < 8) {
         errorEl.textContent = 'パスワードは8文字以上にしてください';
         errorEl.classList.remove('hidden');
         return;
@@ -143,7 +173,7 @@ export async function submitAuth() {
     submitBtn.textContent = '処理中...';
 
     try {
-        const endpoint = state.authMode === 'login' ? '/user/login' : '/user/register';
+        const endpoint = mode === 'login' ? '/user/login' : '/user/register';
         const user = await fetchAPI(endpoint, {
             method: 'POST',
             body: JSON.stringify({ username, password }),
@@ -152,10 +182,15 @@ export async function submitAuth() {
         storeUserSession(user);
         resetListSession();
         closeAuthModal();
-        showToast(state.authMode === 'login' ? 'ログインしました' : 'アカウントを作成しました', 'success');
+        showToast(mode === 'login' ? 'ログインしました' : 'アカウントを作成しました', 'success');
+        if (mode === 'register') void refreshRegistrationStatus();
 
         await loadDefaultList();
     } catch (err) {
+        if (mode === 'register' && err.status === 403) {
+            statusRequest++;
+            setRegistrationEnabled(false);
+        }
         errorEl.textContent = err.message;
         errorEl.classList.remove('hidden');
     } finally {
@@ -183,6 +218,7 @@ export function logoutUser() {
 
 export function bindAuthEvents() {
     bindAccountSettingsEvents();
+    void refreshRegistrationStatus();
     const accountBtn = document.getElementById('account-btn');
     const accountMenu = document.getElementById('account-menu');
     const accountGuest = document.getElementById('account-menu-guest');

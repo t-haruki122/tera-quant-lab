@@ -10,17 +10,19 @@
 
 | 分類 | 主な機能 | 主なエンドポイント |
 |---|---|---|
-| 銘柄検索 | 会社名・銘柄コード・ティッカーから日米の銘柄を検索 | `GET /symbols/search` |
+| 銘柄検索 | 銘柄名・ティッカー・協会コードから日米株・投資信託を検索 | `GET /symbols/search` |
+| 投資信託 | 基準価額・統計・蓄積済みの日次履歴 | `GET /stock/{symbol}/fund` |
 | 株価 | 現在価格、過去価格の取得 | `GET /stock/{symbol}`、`GET /stock/{symbol}/history` |
 | 企業分析 | 財務情報、企業プロフィール、投資指標の取得 | `GET /stock/{symbol}/financials`、`GET /stock/{symbol}/profile`、`GET /stock/{symbol}/indicators` |
+| 株価水準 | 同業種の指標比較と年次 PER・PBR | `GET /stock/{symbol}/peers`、`GET /stock/{symbol}/valuation-history` |
 | ニュース | 銘柄関連ニュースの取得 | `GET /stock/{symbol}/news` |
 | 為替 | 通貨ペアの現在レート取得 | `GET /forex/{pair}` |
 | 経済指標 | 主要な市況データと日次終値の推移 | `GET /market/overview` |
+| J-Quants | 日本株の決算短信サマリーと同期状況 | `GET /stock/{symbol}/jq-financials`、`GET /jquants/status` |
 | ユーザー機能 | ユーザー登録/ログイン、銘柄リスト管理、タグ管理 | `POST /user/register`、`POST /user/login`、`/user/{user_id}/lists...` |
 | Claude 連携 | APIトークンの発行・無効化、読み取り専用 MCP | `/user/{user_id}/api-tokens`、`/mcp` |
 | ウォッチリストの保有資産 | 株数・現金の設定、円換算評価、構成比 | `GET /user/{user_id}/lists/{list_id}/summary` |
-| 価格アラート | アラートの管理・判定 | `/user/{user_id}/alerts`、`POST /user/{user_id}/alerts/check` |
-| バックテスト | 戦略一覧、単一実行、グリッド探索、ポートフォリオ、ウォークフォワード、結果保存 | `GET /backtest/strategies`、`POST /backtest/run`、`POST /backtest/grid`、`POST /backtest/portfolio`、`POST /backtest/walkforward`、`/backtest/runs` |
+| ポートフォリオ分析 | 現在の保有比率でのリスク指標、記録した日次評価額 | `GET /user/{user_id}/lists/{list_id}/risk`、`GET /user/{user_id}/lists/{list_id}/history` |
 | 運用 | API利用統計と稼働状態の取得 | `GET /stats`、`GET /health` |
 
 ## 主な機能詳細
@@ -33,7 +35,15 @@
 {"items":[{"symbol":"7203.T","name":"トヨタ自動車","market":"JP","segment":"プライム","sector":"輸送用機器","is_etf":false,"source":"jpx"}]}
 ```
 
-`market` は `JP` または `US` です。`segment` と `sector` は情報がない場合に `null` になります。`source` は JPX の `jpx`、Nasdaq Trader の `nasdaqtrader`、キャッシュ済みの企業プロフィールの `profile`、Yahoo Finance の `yahoo` のいずれかです。ローカル候補が3件未満か銘柄ディレクトリが空のときは Yahoo Finance に検索語を送り、候補を補います。Yahoo Finance が応答できない場合も HTTP `200` でローカル候補を返します。
+`market` は `JP` または `US` です。`segment` と `sector` は情報がない場合に `null` になります。`source` は JPX の `jpx`、Nasdaq Trader の `nasdaqtrader`、キャッシュ済みの企業プロフィールの `profile`、Yahoo Finance の `yahoo`、投資信託の `fund` のいずれかです。株式のローカル候補が弱い検索では Yahoo Finance で候補を補います。Yahoo Finance が応答できない場合も HTTP `200` でローカル候補を返します。
+
+投資信託の検索結果は `segment: "投資信託"`、`source: "fund"` です。`オルカン`、`S&P500`、`TOPIX` などで組み込みの3本が見つかります。`03317172` のような協会コードや `FUND-03317172` を指定すると提供元のデータで照合します。未対応のコードは日本語のエラーを含む `404` を返します。
+
+### 投資信託の基準価額と統計
+
+`GET /stock/FUND-0331418A/fund` は `association_code`、`fund_cd`、`isin`、`name`、`base_date`（YYYY-MM-DD）、`nav`、`cancellation_price`、`net_assets`、`change`、`change_pct` を返します。基準価額はJPYの1万口あたりです。`stats` には期間別の騰落率（`returns`）、リスク（`risk`）、リスク・リターン比（`risk_return`）、最高・最低基準価額と日付（`max_nav`、`min_nav`）が入ります。`history` は `base_date` と `nav` の日次データです。`source_credit` を表示時に添えてください。
+
+データ: 三菱UFJアセットマネジメント 投信情報API。対応するシンボルは `FUND-` に8桁の英数字を続けます。基準価額は営業日の夕方（日本時間）に更新され、約6時間キャッシュします。提供元の一時的な障害時は、利用可能なキャッシュを `stale` と `cached_at` 付きで返します。マイグレーション `0012` で作成する `fund_navs` に、初回利用以降に取得した日付ごとの値を蓄積します。データは自ホストするアプリの画面とMCPでの個人利用に限り、公開・再配布は禁止です。[投信情報API利用規約](https://www.am.mufg.jp/tool/webapi/agreement.html)
 
 ### 1. 株価・分析データ
 
@@ -60,7 +70,7 @@
 | `interval` | 取得間隔 | `1d`, `1wk`, `1mo` |
 
 開始日は終了日以前にしてください。開始日だけを指定した場合は UTC の当日までの期間を検証します。`HISTORY_MAX_SPAN_YEARS` の既定は20年で、上限を超える期間は HTTP `422` です。
-株価、ウォッチリスト、バックテストの銘柄は前後の空白を除いて大文字に揃えます。英数字または `^` で始め、英数字と `^ . = -` を使って20文字以内で指定してください。
+株価やウォッチリストの銘柄は前後の空白を除いて大文字に揃えます。英数字または `^` で始め、英数字と `^ . = -` を使って20文字以内で指定してください。
 
 `history` の各行には日付 `date`、四本値 `open`、`high`、`low`、`close`、出来高 `volume`、および次のテクニカル指標が含まれます。
 
@@ -71,10 +81,33 @@
 | `macd` | 終値の EMA(12) − EMA(26) |
 | `macd_signal` | MACD の EMA(9) |
 | `macd_hist` | MACD − シグナル |
-| `bb_upper`, `bb_middle`, `bb_lower` | 20本の終値の単純移動平均と、そこから母標準偏差（`ddof=0`）の ±2 倍に当たる上下限。バックテストのボリンジャーバンドと同じ定義 |
+| `bb_upper`, `bb_middle`, `bb_lower` | 20本の終値の単純移動平均と、そこから母標準偏差（`ddof=0`）の ±2 倍に当たる上下限 |
 
 EMA は最初の N 本の単純平均で開始し、以降は重み `2 / (N + 1)` で更新します。週足・月足では集約後の終値で各指標を計算します。開始日を指定すると、計算に必要な過去のバーも取得し、レスポンスは指定期間に絞ります。上場間もない銘柄などで必要本数が揃わない値は `null` です。ボリンジャーバンドは20本目、MACD は26本目、シグナルとヒストグラムは34本目から値が入ります。
 レスポンスでは MACD とボリンジャーバンドを小数第4位に、SMA と RSI を小数第2位に丸めます。
+
+### 同業種比較と年次 PER・PBR
+
+`GET /stock/{symbol}/peers` は `symbol`、`sector_name`、`sector_source`、`peer_count`、`as_of`、`metrics`、`peers`、`notes` を返します。`as_of` は集計対象の最新開示日または指標キャッシュ日です。株価の取得日は含みません。企業以外の銘柄では比較結果が空になります。
+
+- 日本株は JPX 33業種（`jpx33`）の保存済み決算を使います。通期を優先し、ROE、営業利益率、自己資本比率、売上高成長率を比較します。売上高成長率は直近2期の通期実績を使います。J-Quants の無料プランでは決算データが12週間遅れです。
+- `prices=false` を指定すると、JPX 33業種の比較では株価を使う指標を省きます。既定では PER、PBR、ミックス指数、配当利回りも返します。株価は保存済みの値を優先し、不足分は業種ごとに1回まとめて取得し、日本時間の当日中は同じアプリプロセスで再利用します。PER は通期 EPS、PBR は BPS を使い、分母が0以下の場合は `null` です。
+- 米国株などと J-Quants の比較データがない日本株は、保存済みプロフィール・投資指標だけで比較します。キャッシュに同じ業種の銘柄が5件以上あれば `yahoo_industry`、それ以外は `yahoo_sector` です。
+- `metrics` の各行に `key`、`label`、`value`、`rank`、`percentile`、`median`、`count`、`higher_is` が入ります。指標別に欠損値を除き、`count` は対象銘柄を含む有効値の件数です。5件以上で対象銘柄の値があるとき、数値の降順で順位を付けます。同じ値は同順位で、最高値のパーセンタイルは100です。ROE、利益率、自己資本比率、成長率、配当利回りはパーセント単位です。`higher_is` は `better`、`cheaper`、`neutral` のいずれかで、PER・PBR は値が高いほど倍率が高いため `cheaper` の指標では値の低い側が割安です。
+- `peers` は比較対象の銘柄を時価総額順に最大10件返します。各行に `symbol`、`name`、`per`、`pbr`、`roe`、`mix_index`、`dividend_yield`、`market_cap` が入ります。`peer_count` は対象銘柄を含む母集団の件数です。
+
+`GET /stock/{symbol}/valuation-history` は `symbol`、`price_currency`、`points`、`current`、`band`、`notes` を返します。`points` は最大5期で、各点に `period_end`、`eps`、`bps`、`price`、`price_date`、`per`、`pbr`、`mix_index`、`roe`、`statement_currency`、`source` が入ります。日本株は同じ期の J-Quants を優先し、Yahoo Finance の年次損益計算書と貸借対照表で期間を補います。その他は Yahoo Finance の年次データを使います。
+
+株価は期末当日から7日以内で最初の日足終値です。既存の履歴キャッシュと価格調整方式を使います。決算通貨と取引通貨の間に換算が必要な場合、米ドル・円は価格日以前7日以内の保存済み USD/JPY を使います。必要な通貨やレートを確認できない場合は倍率を `null` にし、`notes` に理由を返します。EPS・BPS は報告通貨のまま返し、0以下の分母に対応する倍率は `null` です。`current` は現在の投資指標、`band.per` と `band.pbr` は履歴の有効値の `min`、`median`、`max` です。
+
+### J-Quants の決算短信サマリー
+
+両方とも公開の読み取り専用 API です。読み取り専用 API トークンも利用できます。決算短信は SQLite に保存されたデータから返し、無料プランでは12週間遅れです。
+
+- `GET /jquants/status` は `enabled`、キーの設定有無を表す `configured`、`issues_count`、`summaries_count`、`window`（`start`、`end`）、`last_synced_date`、`backfill_complete`、`last_error`、`last_success_at` を返します。日付は日本時間、成功時刻は UTC です。`progress.synced_days` と `progress.total_days` は処理済みと対象の平日数です。取得範囲外と明示されて処理を進めた直近の日が `last_rejected_date` に入ります。無効時は件数が0で `window` は `null` になります。キーの値は応答に含まれません。
+- `GET /stock/7203.T/jq-financials` は `symbol`、`source`、`currency`、`delay_weeks`、`delay_note`、`summaries` を返します。決算の年次・四半期データは開示日・時刻の降順です。各行には `disc_no`、`doc_type`、`consolidated`、`period_type`、対象期間、業績・配当・予想などの開示値が含まれます。金額は円、欠損値は `null` です。海外銘柄、未取得銘柄、無効時は `200` で空の `summaries` と理由の `note` を返します。
+
+`roe_calc` は通期の純利益を当期・前期末の平均自己資本で割った値で、比較可能な前期末の値がなければ当期末の自己資本を使います。`operating_margin` は営業利益を売上高で割った値です。`equity_ratio` は開示値を優先し、欠損時には自己資本を総資産で割ります。計算した比率は小数（`0.12` は12%）で、除数が0または計算に必要な値が欠ける場合は `null` です。配当性向や ROE などの開示比率は提供値を保持します。
 
 ### 2. 為替データ
 
@@ -102,6 +135,7 @@ EMA は最初の N 本の単純平均で開始し、以降は重み `2 / (N + 1)
 ### 3. ユーザー・ウォッチリスト
 
 - ユーザー登録: `POST /user/register`
+- 新規登録の可否: `GET /user/registration-status`
 - ログイン: `POST /user/login`
 - パスワード変更 `POST /user/{user_id}/password`
 - 全セッションの失効 `POST /user/{user_id}/logout-all`
@@ -123,6 +157,8 @@ EMA は最初の N 本の単純平均で開始し、以降は重み `2 / (N + 1)
 `POST /user/register` と `POST /user/login` は JSON の `username`、`password` を受け取り、次の形式を返します。
 新規登録のパスワードは8文字以上です。8文字未満の場合は HTTP `400` と `detail: "パスワードは8文字以上にしてください"` を返します。既存ユーザーのログインにはこの最小文字数を適用しません。
 
+`GET /user/registration-status` は認証不要で、現在の登録可否を `{"enabled":true}` または `{"enabled":false}` で返します。`REGISTRATION_MODE=first_user`（既定）ではユーザーが0件の間だけ、`open` では常に登録可能です。`closed` では登録を無効にします。無効時の `POST /user/register` は `403` と `{"detail":"新規登録は無効になっています"}` を返します。
+
 ```json
 {"id": 1, "username": "taro", "access_token": "<JWT>", "token_type": "bearer"}
 ```
@@ -139,32 +175,35 @@ EMA は最初の N 本の単純平均で開始し、以降は重み `2 / (N + 1)
 | メソッドとパス | 動作 |
 | --- | --- |
 | `GET /user/{user_id}/api-tokens` | トークン一覧を返します。 |
-| `POST /user/{user_id}/api-tokens` | `{"name":"Claude Code","expires_in_days":90}` を受け取り、`201` で作成します。 |
+| `POST /user/{user_id}/api-tokens` | `{"name":"Claude Code","expires_in_days":90,"current_password":"your-password"}` を受け取り、`201` で作成します。 |
 | `DELETE /user/{user_id}/api-tokens/{token_id}` | トークンを即時に無効化して `204` を返します。本人の一覧にない ID は `404` です。 |
 
-`name` は前後の空白を除いて1〜50文字、`expires_in_days` は `null`（期限なし）、`30`、`90`、`365` のいずれかです。作成時に有効なトークンが10件ある場合は `409` です。作成・一覧で返すメタデータは `id`、`name`、`token_prefix`、`created_at`、`last_used_at`、`expires_at`、`expired` です。日時は UTC で、最終使用と有効期限は `null` の場合があります。作成レスポンスに限り `token` として全文を返します。トークンはアカウント削除で削除され、JSON バックアップの対象外です。
+`current_password` は必須です。不一致の場合は `403` と日本語の `detail` を返し、ログインと同じユーザー名と IP の失敗回数に加算します。上限に達すると `429` を返します。
+
+`name` は前後の空白を除いて1〜50文字、`expires_in_days` は `null`（期限なし）、`30`、`90`、`365` のいずれかです。作成時に有効なトークンが10件ある場合は `409` です。作成・一覧で返すメタデータは `id`、`name`、`token_prefix`、`created_at`、`last_used_at`、`expires_at`、`expired` です。日時は UTC で、最終使用と有効期限は `null` の場合があります。作成レスポンスに限り `token` として全文を返します。トークンは全端末ログアウトとアカウント削除で削除され、JSON バックアップの対象外です。
 
 `Authorization: Bearer <APIトークン>` を使える REST エンドポイントは次のとおりです。無効化済み・期限切れのトークンは `401` です。`GET /user/me` は `{"id": 1}` の形式で認証中のユーザー ID を返します。
 
 - `GET /user/me`
 - `GET /user/{user_id}/lists`
 - `GET /user/{user_id}/lists/{list_id}/summary`
-- `GET /user/{user_id}/alerts`
-- `GET /backtest/strategies`
-- `GET /backtest/runs`
-- `GET /backtest/runs/{run_id}`
+- `GET /user/{user_id}/lists/{list_id}/risk`
+- `GET /user/{user_id}/lists/{list_id}/history`
 - `GET /symbols/search`
+- `GET /jquants/status`
 - `GET /stock/{symbol}`
 - `GET /stock/{symbol}/history`
+- `GET /stock/{symbol}/fund`
 - `GET /stock/{symbol}/profile`
 - `GET /stock/{symbol}/indicators`
 - `GET /stock/{symbol}/financials`
 - `GET /stock/{symbol}/financials/history`
+- `GET /stock/{symbol}/jq-financials`
+- `GET /stock/{symbol}/peers`
+- `GET /stock/{symbol}/valuation-history`
 - `GET /stock/{symbol}/news`
 - `GET /forex/{pair}`
-- `POST /backtest/run`（結果の保存を伴わない単一バックテスト）
-
-バックテストのグリッド探索、ポートフォリオ、ウォークフォワード、および保存済み結果の変更にはセッション JWT が必要です。
+- `GET /market/overview`
 
 #### Streamable HTTP MCP
 
@@ -183,7 +222,7 @@ curl http://localhost:8000/user/1/lists \
 JWTの署名方式はHS256、有効期間は既定で1440分（24時間）です。期限切れ後は再ログインしてください。
 JWT の `ver` がアカウントのトークンバージョンと一致する間だけ認証できます。従来の `ver` がないトークンはバージョン 0 として扱います。失効したトークンも `WWW-Authenticate: Bearer` ヘッダー付きの `401` を返します。
 `.env` の `SECRET_KEY` には、運用前に十分長いランダムな秘密値を必ず設定してください（例: `uv run python -c "import secrets; print(secrets.token_urlsafe(48))"`）。
-開発用の既定値のまま起動するとWARNINGが出ます。有効期間は `ACCESS_TOKEN_EXPIRE_MINUTES` で変更できます。
+ループバックでの開発起動では、既定値または32文字未満のキーで警告が出ます。本番またはループバック以外の待ち受けでは起動に失敗します。有効期間は `ACCESS_TOKEN_EXPIRE_MINUTES` で変更できます。
 パスワードはArgon2で保存し、旧SHA-256形式のパスワードはログイン成功時に自動移行します。
 
 フロントエンドはユーザー情報とトークンをlocalStorageに保存して送信します。トークンを送信したリクエストの `401` 時は保存情報とキャッシュを消去してログイン画面を表示します。未ログイン時の認証失敗では入力内容を保持してエラーを表示します。
@@ -195,9 +234,9 @@ JWT の `ver` がアカウントのトークンバージョンと一致する間
 
 | リクエスト | JSON 本文の例 | 成功時 |
 |---|---|---|
-| `POST /user/1/password` | `{"current_password":"old-password","new_password":"new-password"}` | `200`。ログインと同じ形式で新しいトークンを返し、変更前のトークンをすべて失効させます。 |
-| `POST /user/1/logout-all` | なし | `204`。操作に使用したトークンを含め、すべてのトークンを失効させます。 |
-| `DELETE /user/1` | `{"current_password":"current-password"}` | `204`。ユーザー、リスト（株数・現金を含む）、タグ、メモ、価格アラート、保存済みバックテストをまとめて削除します。 |
+| `POST /user/1/password` | `{"current_password":"old-password","new_password":"new-password"}` | `200`。変更前のセッション JWT をすべて失効させ、新しい JWT を返します。APIトークンは引き続き使用できます。 |
+| `POST /user/1/logout-all` | なし | `204`。操作に使用したセッション JWT を含め、本人の全セッションと全APIトークンを失効させます。 |
+| `DELETE /user/1` | `{"current_password":"current-password"}` | `204`。ユーザー、リスト（株数・現金を含む）、タグ、メモ、APIトークンをまとめて削除します。 |
 
 パスワードの不一致や新しいパスワードの文字数不足は日本語の `detail` を含む `400`、必須項目の欠落や型違いは `422` です。現在のパスワードを検証する操作はログインと同じ失敗回数・IP 試行回数の制限を使い、上限到達時に `429` を返します。
 
@@ -216,34 +255,66 @@ JWT の `ver` がアカウントのトークンバージョンと一致する間
 
 更新できた場合は保存した値を `200` で返します。対象のリストや銘柄が見つからなければ `404`、入力が不正なら日本語のメッセージと `422` を返します。
 
-`GET /user/1/lists/2/summary` は、リストの `cash_jpy`、銘柄ごとの `shares`、`value_jpy`（円換算評価額）、`weight_pct`（現金を含む合計に対する比率）、タグ、メモとマーケットデータを返します。株数が `null` の銘柄はウォッチ対象です。全銘柄の株数が未入力で現金が `null` または `0` なら `portfolio` は `null` です。株数か正の現金があれば、以下を `portfolio` に返します。
+`GET /user/1/lists/2/summary` は、リストの `cash_jpy`、銘柄ごとの `shares`（株数または口数）、`value_jpy`（円換算評価額）、`weight_pct`（現金を含む合計に対する比率）、タグ、メモとマーケットデータを返します。投資信託の `price` は基準価額です。`shares` が `null` の銘柄はウォッチ対象です。株数・口数が未入力で現金が `null` または `0` なら `portfolio` は `null` です。
 
 | フィールド | 内容 |
 |---|---|
-| `total_value_jpy`、`stocks_value_jpy`、`cash_jpy`、`cash_ratio_pct` | 円換算合計、株式評価額、現金（未入力は集計上0円）、現金比率 |
-| `by_region` | 日本株（JPY建て）、米国株（USD建て）、その他、現金の順で `label`、`value_jpy`、`pct` |
-| `by_currency` | JPY、USD の順で `label`、`value_jpy`、`pct`。現金は JPY に含む |
+| `total_value_jpy`、`stocks_value_jpy`、`funds_value_jpy`、`cash_jpy`、`cash_ratio_pct` | 円換算合計、株式評価額、投資信託評価額、現金（未入力は集計上0円）、現金比率 |
+| `by_asset_class` | 個別株、投資信託、現金の `label`、`value_jpy`、`pct` |
+| `by_region` | 地域別の `label`、`value_jpy`、`pct`。現金も別枠で表示 |
+| `by_currency` | 通貨エクスポージャー別の `label`、`value_jpy`、`pct`。現金は JPY に含む |
 | `by_sector` | 評価額の大きい順の `label`、`value_jpy`、`pct`。比率は評価できた株式が分母。企業プロフィールのセクターがなければ「不明」 |
 | `concentration` | 最大保有銘柄 `largest`（`symbol`、`pct`）、上位5銘柄の合計比率 `top_5_pct`、除外も含む保有銘柄数 `holding_count` |
 | `usd_jpy` | 使用した為替の `rate`、`stale`、`cached_at`。使用可能なレートがなければ `null` |
 | `excluded` | 株価、取引通貨、為替の欠損などで集計から除外した `symbol` と `reason` |
 
-JPY建ては株数×株価、USD建ては株数×株価×USD/JPYで評価します。その他の通貨は `value_jpy` と `weight_pct` が `null` になり、`warning` を返します。構成比と集中度の分母は、評価できた株式と現金の合計です。分母が0の比率は `null` です。評価できた株式が0件の場合も、最大保有銘柄と上位5銘柄比率は `null` です。取得原価、取得日、損益は設計上管理対象外です。
+株式はJPY建てなら株数×株価、USD建てなら株数×株価×USD/JPYで評価します。その他の取引通貨の株式は `value_jpy` と `weight_pct` が `null` になり、`warning` を返します。投資信託は口数×基準価額÷10,000で評価します。TOPIXは日本株・JPY、S&P500は米国株・USDとして集計します。オルカンは全世界株・外貨（複数）に一括計上します。そのほかの対応ファンドは地域が「投資信託（その他）」、通貨エクスポージャーが「不明」です。構成比と集中度の分母は評価できた株式・投資信託と現金の合計です。分母が0の比率と、評価済み銘柄が0件の場合の最大保有比率・上位5銘柄比率は `null` です。取得原価、取得日、損益は設計上管理対象外です。
 
 `?cached=true` を付けるとDBのキャッシュだけを読みます。期限切れのデータは `stale: true` と `cached_at` 付きで返し、株価・企業プロフィール・投資指標のいずれかのキャッシュがなければ `pending: true` を返します。キャッシュのない項目は `null` です。通常の概要取得では銘柄に応じて外部取得を試み、一部の失敗は各行の `error` に表示します。通常取得のデータ取得枠の消費は銘柄数にかかわらず1回です。 `WATCHLIST_SUMMARY_CONCURRENCY`（既定値8）で1リクエスト内の同時取得銘柄数を設定します。
 
-`GET /stock/{symbol}/snapshot` は株価・会社情報・投資指標を並行取得し、ダッシュボード用の項目をまとめて返します。部分取得時も `200` を返し、取得失敗の項目は省略して `error` に日本語メッセージを入れます。ダッシュボードはキャッシュの概要を描画してからこのAPIで銘柄を順次更新し、円換算の集計はキャッシュの概要を再取得して反映します。
+`GET /stock/{symbol}/snapshot` は株価・会社情報・投資指標を並行取得し、ダッシュボード用の項目をまとめて返します。株式の部分取得時は `200` と行の `error` を返します。投資信託は `asset_class`、`association_code`、`base_date`、`price`（基準価額）、`unit`、`currency`、`source_credit` を返します。キャッシュのみの概要で基準価額が未取得の場合は `pending: true` です。ダッシュボードは保存済みの概要を描画してからこのAPIで銘柄を順次更新し、円換算の集計はキャッシュの概要を再取得して反映します。
 
 旧 `/user/{user_id}/portfolio` 配下のAPIは廃止しました。マイグレーション `0007` は旧保有銘柄を各ユーザーのデフォルトリストに追加するか、登録済み銘柄の株数に合算します。株数は旧データの精度を保ったまま移行します。旧保有銘柄の取得単価、取得日、保有メモを破棄してテーブルを削除します。ダウングレードでは旧テーブルを空で再作成し、新しい株数・現金列を削除します。
 
 
+#### ポートフォリオのリスク分析と評価額履歴
+
+| エンドポイント | パラメーターと応答 |
+|---|---|
+| `GET /user/{user_id}/lists/{list_id}/risk` | `period=1y`（既定）または `3y`。JST の集計日 `as_of`、観測期間・件数、現在の円換算合計、`metrics`、`holdings`、`stress`、`correlation`、`notes` を返します。 |
+| `GET /user/{user_id}/lists/{list_id}/history` | `days=365`（既定、1〜1096）。当日を含む直近の暦日範囲を検索し、`list_id` と日付昇順の `history` を返します。各点は `date`（JST）、`total_value_jpy`、`cash_jpy`、`provisional` を持ちます。 |
+
+いずれも本人のセッション JWT または読み取り専用 API トークンが使えます。存在しないリスト、または他のユーザーが所有するリスト ID は `404` です。評価額履歴は保有銘柄すべてを評価できた通常の概要取得時と、18:30 JST 以降の日次処理で記録します。1リストについて同じ JST 日付の最後の記録を残し、海外市場や基準価額の更新時刻が異なるため各点を暫定値（`provisional: true`）として扱います。記録前の日付は空欄です。リストを削除すると履歴も削除されます。評価額の変化には株数・口数や現金の変更も含まれます。
+
+**日次リターン。** JST の前日までを対象とし、株式は既存の価格履歴の終値を使います。米ドル建ての銘柄と代替指標は日付ごとの `JPY=X` を掛けます。円建ての現金は日次リターンを 0 とします。保有銘柄に値がある日付の和集合上で、各終値と為替をそれぞれ最大3暦日だけ前方補完し、共通する有効な日次リターンを内部結合します。欠損をまたぐ組や、4暦日を超える間隔は除きます。日米の時差による終値時刻の差は残ります。
+
+**価格データの品質。** 株価・基準価額・為替の一時的な異常値は、補完とリターン計算の前に除外します。`holdings[].excluded_price_points` は銘柄の履歴（代替指標を含む）から期間内に除外した件数です。`holdings[].data_notes` は除外理由、円換算に使う為替の異常値、元の水準への反転を確認できない40%超の価格変動を伝えます。反転を確認できない変動は計算に含めます。
+
+**投資信託。** 期間の両端から7暦日以内にデータがあり、期間内の平日数の75%以上の基準価額を取得済みの場合は、その円建て履歴を使います。条件を満たさないオルカンは米ドル建て ETF の ACWI、S&P500 は米ドル建て ETF の SPY、TOPIX は円建て ETF の 1306.T で期間全体を代用します。`holdings[].data_source` に「実データ」または「代替指標: ACWI」などを返します。信託報酬、指数への連動差、基準日のずれなどにより実際の基準価額と差が出ます。代替指標の設定がないファンドは取得済みの基準価額を使います。
+
+**時系列指標。** 現在の円換算評価額と現金から算出した比率を、期間内の各日次リターンに固定して適用します。年率ボラティリティは標本標準偏差に √252 を掛けます。銘柄別リスク寄与度は、当該銘柄の比率とポートフォリオとの共分散の積をポートフォリオ分散で割った値です。負値を含み得ます。分散が正なら現金を除く寄与度の合計は100%です。最大ドローダウンは複利系列でのピークから谷までの下落率と両日付、最悪の1か月は連続する21観測リターンの最小値です。95% VaR（1日）は過去の日次リターンの線形補間による下位5%点を損失率に換算し、下限を0とした値です。円額は現在の評価額合計を掛けます。
+
+日経平均（`^N225`）と全世界株（`ACWI`、円換算）について、それぞれ共通する観測でベータとピアソン相関を算出します。相関行列は評価額上位15銘柄を表示し、対象外は `omitted_count` に数えます。観測が60件未満の時系列指標や、分散が0で算出できない相関などは `null` です。集中度 HHI は現金を除いた保有比率の二乗和で、実質銘柄数はその逆数です。時系列データが不足しても、評価に必要な価格があれば集中度と感応度を返します。リスク応答は JST 日付・リスト・期間ごとにキャッシュし、株数・口数や現金の変更後は再計算します。
+
+**ストレスシナリオ。** 相関を用いない瞬時の単純感応度です。個別株は取引通貨で地域を分類します。オルカンの想定配分は米国株65%、日本株5%、その他株式30%、外貨95%で固定します。金額と比率は評価額全体と資産クラス別に返します。比率の分母には現金を含みます。
+
+| シナリオ | ショックの範囲 |
+|---|---|
+| 円高10% | USD/JPY を10%引き下げます。米ドル建て株式、S&P500ファンド、オルカンの外貨部分95%に適用します。 |
+| 米国株−20% | 米ドル建て株式、S&P500ファンド、オルカンの米国部分65%に適用します。 |
+| 日本株−20% | 円建て株式、TOPIXファンド、オルカンの日本部分5%に適用します。 |
+| 全世界株−20% | 日米株式、オルカン、S&P500ファンド、TOPIXファンドの全体に適用します。 |
+| 米国株−20% かつ 円高10% | 両ショックが重なる米国株部分は `0.8 × 0.9 = 0.72` 倍、それ以外の外貨部分は0.9倍とします。 |
+
+現金と配分の仮定がないファンドのシナリオ上の変動は0です。一部の銘柄を評価できない場合、感応度は評価できた銘柄と現金に限り、時系列のポートフォリオ指標は `null` になります。取得原価は記録しないため、これらの指標は実際の損益を再現しません。過去の値動きに基づく参考値です。将来の結果を示すものではありません。
+
 #### JSONバックアップとCSV出力
 
-`GET /user/1/export` は `200` と `Content-Disposition: attachment; filename="watchlists-2026-11-25.json"` を返します。ファイル名の日付は UTC です。JSON にはリスト、銘柄、タグ、メモ、保有銘柄、価格アラート、保存済みバックテストが含まれます。
+`GET /user/1/export` は `200` と `Content-Disposition: attachment; filename="watchlists-2026-11-25.json"` を返します。ファイル名の日付は UTC です。JSON にはリスト、銘柄、タグ、メモ、株数・口数、現金が含まれます。評価額履歴の保存には SQLite データベースのバックアップを使います。
 
 ```json
 {
-  "version": 4,
+  "version": 5,
   "exported_at": "2026-11-25T12:00:00Z",
   "username": "taro",
   "lists": [{
@@ -251,11 +322,7 @@ JPY建ては株数×株価、USD建ては株数×株価×USD/JPYで評価しま�
     "cash_jpy": 50000,
     "items": [{"symbol": "7203.T", "shares": 10, "tags": ["自動車"], "added_at": "2026-11-25T08:00:00Z"}]
   }],
-  "memos": [{"symbol": "7203.T", "memo": "決算を確認", "updated_at": "2026-11-25T09:00:00Z"}],
-  "alerts": [{"symbol": "7203.T", "kind": "above", "threshold": 3000, "enabled": true, "note": null,
-    "created_at": "2026-11-25T10:00:00Z", "last_triggered_at": null, "last_triggered_market_date": null,
-    "trigger_count": 0, "armed": true}],
-  "backtest_runs": []
+  "memos": [{"symbol": "7203.T", "memo": "決算を確認", "updated_at": "2026-11-25T09:00:00Z"}]
 }
 ```
 
@@ -263,15 +330,16 @@ JPY建ては株数×株価、USD建ては株数×株価×USD/JPYで評価しま�
 
 `POST /user/1/import?mode=merge` の本文には、エクスポートした JSON をそのまま指定できます。データはURLのアカウントに取り込みます。本文の `username` はバックアップ元の記録です。
 
-- `merge`（既定）は未登録のデータを追加します。同じリスト名の内容を統合し、既存の空でないメモを保持します。既存メモが空（空白のみを含む）の場合、取り込むメモが空でなければ更新します。バージョン4の株数と現金は未入力欄に取り込み、設定済みの値を保持します。アラートはティッカー、条件、基準値、有効状態、メモが一致する件数を照合し、既存の通知履歴を保持します。
-- `replace` はバックアップに含まれる種類のデータを置き換えます。バージョン1はリストとメモ、バージョン2からは価格アラート、バージョン3からは保存済みバックテストも対象です。どちらのモードも1回のトランザクションで確定します。
+- `merge`（既定）は未登録のデータを追加します。同じリスト名の内容を統合し、既存の空でないメモを保持します。既存メモが空（空白のみを含む）の場合、取り込むメモが空でなければ更新します。株数・口数と現金は未入力欄に取り込み、設定済みの値を保持します。
+- `replace` はリストとメモをバックアップの内容で置き換えます。どちらのモードも1回のトランザクションで確定します。
 - バージョン2・3の旧 `holdings` はデフォルトリストに取り込み、同じティッカーの株数を合算します。旧取得単価・取得日・保有メモは破棄します。同じ旧バックアップを複数回 `merge` するとその都度株数が加算されます。
-- 銘柄の表記を正規化します。リストや銘柄メモの項目が銘柄形式やリスト名の条件を満たさない場合は、理由付きでスキップします。価格アラートの件数には登録上限が適用されます。
-- 保存済みバックテストは名前、種類、作成日時、メモ、リクエスト、結果が一致する項目を照合します。取り込み時に新しいIDを採番し、バックテストの保存件数・サイズの上限を適用します。
+- 銘柄の表記を正規化します。リストや銘柄メモの項目が銘柄形式やリスト名の条件を満たさない場合は、理由付きでスキップします。
+- バージョン1〜4も取り込めます。廃止済みの項目は取り込みから除外し、件数を `ignored` に返します。
 
 ```json
 {
-  "imported": {"lists": 1, "items": 1, "tags": 1, "memos": 1, "holdings": 1, "alerts": 1, "backtest_runs": 0},
+  "imported": {"lists": 1, "items": 1, "tags": 1, "memos": 1, "holdings": 1},
+  "ignored": {},
   "skipped": [{"entry": "配当株 / A/B", "reason": "symbol は英数字または ^ . = - で20文字以内にしてください"}]
 }
 ```
@@ -285,36 +353,14 @@ JPY建ては株数×株価、USD建ては株数×株価×USD/JPYで評価しま�
 "7203.T","Toyota","自動車, 高配当","決算を確認","10.0"
 ```
 
-#### 価格アラート
-
-| メソッドとパス | 操作 |
-|---|---|
-| `GET /user/{user_id}/alerts` | アラート一覧を返す |
-| `POST /user/{user_id}/alerts` | アラートを追加する（`201`） |
-| `PUT /user/{user_id}/alerts/{alert_id}` | アラートの条件や有効状態を更新する |
-| `DELETE /user/{user_id}/alerts/{alert_id}` | アラートを削除する（`204`） |
-| `POST /user/{user_id}/alerts/check` | 有効なアラートを判定して `fired` と `skipped` を返す |
-
-作成・更新では `symbol`、`kind`（`above`、`below`、`change_pct`）、`threshold`（0より大きい数値）を指定します。`enabled` の既定値は `true` で、`note` は2,000文字以内です。`above` は価格が基準値以上、`below` は基準値以下、`change_pct` は当日の騰落率の絶対値が指定したパーセント以上で成立します。`PRICE_ALERT_MAX_PER_USER`（既定値100件）到達時は `400` です。
-
-成立時は `last_triggered_at` と `trigger_count` を更新し、判定値 `observed_value` 付きで `fired` に返します。`above` と `below` では、`ALERT_COOLDOWN_MINUTES`（既定値60分）の間は再通知を抑制します。一度発火すると `armed` が解除され、価格が反対側に戻ったことを次回以降の判定で確認すると再設定されます。銘柄・条件・基準値の変更でも `armed` を再設定し、クールダウンは直近の通知時刻から続きます。
-
-`change_pct` は銘柄の取引日につき最大1回通知し、通知した取引日を `last_triggered_market_date` に保存します。提供元の市場時刻を取引所のタイムゾーンで日付に変換します。タイムゾーンが得られない場合は市場時刻のUTC日付を使用し、市場時刻が得られない場合は判定時点のUTC日付につき最大1回通知します。休場中も同じ市場時刻の株価が返る限り再通知しません。銘柄を変更すると記録済みの取引日を解除します。
-
-キャッシュ代用の古い株価、取得に失敗した株価、判定値が欠けた株価は理由付きで `skipped` に返します。この場合、通知状態を更新しません。判定はチェックAPIの呼び出し時に実行します。
-
-両機能で、他のユーザーのURLへのアクセスは `403`、本人のURLから所有していない項目を更新・削除すると `404` です。評価とアラート判定はそれぞれデータ取得枠を1回消費し、上限時は `429` を返します。銘柄の同時取得数は `WATCHLIST_SUMMARY_CONCURRENCY`（既定値8）で制限します。
-
-保有銘柄とアラートを追加するときや、更新でティッカーを変更するときは株価サービスで銘柄を確認します。銘柄が見つからない場合は `404` です。提供元の一時的な障害や利用上限で確認できない場合は保存できます。
-
 #### ログイン・登録のレート制限
 
 `POST /user/login` は、接続元IPと小文字化したユーザー名の組み合わせごとに300秒間で失敗5回まで許可し、6回目はパスワード検証前に拒否します。成功するとこの失敗カウンターをリセットします。
 さらにユーザー名にかかわらず、IPごとに300秒間で20回まで試行できます（成功・失敗とユーザー名制限で拒否された試行を含む）。IP上限到達後の試行では待機時間を延長しません。
-`POST /user/register` はIPごとに3600秒間で5回まで許可します。登録失敗も回数に含みます。
+`POST /user/register` は、登録が有効な間はIPごとに3600秒間で5回まで許可します。登録失敗も回数に含みます。
 
 上限到達時はHTTP `429`、`{"detail":"試行回数が多すぎます。しばらくしてから再試行してください。"}`、および次の試行までの秒数を表す整数の `Retry-After` ヘッダー（1以上）を返します。
-フロントエンドは認証モーダル内にこのメッセージを表示し、429ではログアウトしません。バックテストCLIは数値の `Retry-After` を最大30秒まで尊重し、欠落・不正値の場合は従来のバックオフを使います。待機中もキャンセルできます。
+フロントエンドは認証モーダル内にこのメッセージを表示し、429ではログアウトしません。
 
 | 環境変数 | 既定値 | 意味 |
 |---|---:|---|
@@ -325,10 +371,10 @@ JPY建ては株数×株価、USD建ては株数×株価×USD/JPYで評価しま�
 | `RATE_LIMIT_LOGIN_IP_WINDOW_SECONDS` | `300` | IP試行を数える期間（秒） |
 | `RATE_LIMIT_REGISTER_ATTEMPTS` | `5` | IPごとの登録試行上限 |
 | `RATE_LIMIT_REGISTER_WINDOW_SECONDS` | `3600` | 登録試行を数える期間（秒） |
-| `RATE_LIMIT_DATA_REQUESTS` | `600` | 銘柄検索・株価・分析・為替・ウォッチリスト概要・バックテストの共通リクエスト上限 |
+| `RATE_LIMIT_DATA_REQUESTS` | `600` | 銘柄検索・株価・分析・為替・ウォッチリスト概要の共通リクエスト上限 |
 | `RATE_LIMIT_DATA_WINDOW_SECONDS` | `60` | データリクエストを数える期間（秒） |
 
-回数・期間は正の整数を指定してください。データ取得ルートとバックテストの実行・探索ルートは、有効なトークンがあればユーザー ID、なければ接続元 IP で同じ枠を使用します。キャッシュから応答した場合も枠を消費します。プロキシ経由で接続元 IP を判定するには `TRUSTED_PROXIES` を設定してください。接続元が取得できない場合は共通の `unknown` キーを使います。 [デプロイ手順](DEPLOY.md)
+回数・期間は正の整数を指定してください。データ取得ルートは、有効なトークンがあればユーザー ID、なければ接続元 IP で同じ枠を使用します。キャッシュから応答した場合も枠を消費します。プロキシ経由で接続元 IP を判定するには `TRUSTED_PROXIES` を設定してください。接続元が取得できない場合は共通の `unknown` キーを使います。 [デプロイ手順](DEPLOY.md)
 
 既定の60秒あたり600リクエストは乱用防止の上限です。ウォッチリストの再取得時に HTTP `429` が返った場合は、表示中の項目を保持します。
 状態はロックで保護したプロセス内メモリに保持し、リクエストと認証完了時に期限切れの時刻・空キーを削除します。再起動でリセットされ、複数ワーカー間では共有されません。並行して検証中のログインはまだ失敗に数えず、IP試行上限が同時実行数も制限します。
@@ -372,132 +418,6 @@ JPY建ては株数×株価、USD建ては株数×株価×USD/JPYで評価しま�
   ],
   "cache_hit_rate": 0.75
 }
-```
-
-### 5. Webバックテスト
-
-#### 戦略一覧
-
-`GET /backtest/strategies` は認証不要です。`strategies` に戦略名と各パラメータの `name`、`type`（`int`、`float`、`str`）、`default`、`description` を返します。制約のあるパラメータには `min`、`max`、`choices` が付きます。`exclusive_min: true` の場合は下限を含みません。`rank_metrics` はグリッド探索の順位に指定できる指標です。
-
-```json
-{
-  "strategies": [
-    {"name": "sma_cross", "params": [
-      {"name": "short_window", "type": "int", "default": 20, "description": "短期移動平均のバー数", "min": 1},
-      {"name": "long_window", "type": "int", "default": 60, "description": "長期移動平均のバー数", "min": 1},
-      {"name": "max_per", "type": "float", "default": null, "description": "買いを許可するPERの上限（空欄で無効）", "min": 0, "exclusive_min": true}
-    ]}
-  ],
-  "rank_metrics": ["return_pct", "sharpe"]
-}
-```
-
-#### 単一実行
-
-`POST /backtest/run` には `Authorization: Bearer <JWT>` が必要です。
-
-| フィールド | 指定内容 | 既定値 |
-|---|---|---|
-| `symbol` | 銘柄。1～20文字の英数字および `^`、`.`、`=`、`-`。先頭は英数字または `^`。大文字に正規化 | 必須 |
-| `start_date`、`end_date` | `YYYY-MM-DD`。両端を含み、開始日は終了日以前 | 必須 |
-| `interval` | `1d`、`1wk`、`1mo` | `1d` |
-| `strategy`、`params` | 戦略名とパラメータのオブジェクト。省略したパラメータには戦略の既定値を適用 | `sma_cross`、`{}` |
-| `execution` | 翌バー始値 `next_open` または当バー終値 `close` | `next_open` |
-| `fee_rate` | 手数料率、0～0.1 | 0 |
-| `slippage_bps` | スリッページ、0～1000 bps | 0 |
-| `initial_capital` | 初期資金、0より大きい数値 | 1000000 |
-| `eps_lag_days` | EPSの利用可能日までの遅延、0～730日の整数 | 90 |
-| `risk_free` | 年率無リスク金利、-0.5～1 | 0 |
-
-```json
-{
-  "symbol": "AAPL", "start_date": "2025-01-01", "end_date": "2025-12-31",
-  "interval": "1d", "strategy": "sma_cross", "params": {"short_window": 10, "long_window": 50},
-  "execution": "next_open", "fee_rate": 0.001, "slippage_bps": 5, "initial_capital": 100000
-}
-```
-
-開始日前の株価は指標計算に使います。売買、資産推移、買い持ちの比較は指定期間内で計算します。`max_per` を有効にしたときだけ財務履歴を取得し、利用可能なEPSがないバーでは買いを見送ります。
-
-レスポンスには戦略と買い持ちの指標、同じ日付で比較できる資産推移、約定履歴、警告が含まれます。累積リターン、CAGR、最大ドローダウン、勝率、保有期間の割合などの単位はパーセントです。`total_trades` は決済回数です。未定義の指標、無限大、NaNはJSONの `null` で返します。
-
-```json
-{
-  "metrics": {"symbol": "AAPL", "return_pct": 8.2, "sharpe": 0.92, "profit_factor": null, "total_trades": 2},
-  "benchmark_metrics": {"symbol": "AAPL", "return_pct": 5.1, "sharpe": 0.7, "total_trades": 0},
-  "equity_curve": [{"date": "2025-01-02", "equity": 100000, "benchmark_equity": 100000}],
-  "trades": [{
-    "symbol": "AAPL", "date": "2025-02-04", "signal_date": "2025-02-03", "side": "BUY",
-    "price": 220.11, "shares": 100, "fee": 22.011, "slippage": 11, "open_fallback": false,
-    "pnl": null, "cash_after": 77966.989
-  }],
-  "warnings": []
-}
-```
-
-Web画面の取引CSVは全セルを二重引用符で囲み、セル内の二重引用符を重ねてエスケープします。`=`、`+`、`-`、`@` で始まる値（前に空白がある場合を含む）には、表計算ソフトでの数式評価を抑止するため、セル内の先頭にタブを付けます。負数のセルも対象です。
-
-#### グリッド探索
-
-`POST /backtest/grid` にもBearerトークンが必要です。単一実行の項目に `grid`（パラメータ名から候補値配列へのオブジェクト）と `rank_by`（既定 `sharpe`）を追加します。全候補の直積を評価し、同じ株価と必要に応じた財務履歴を一度ずつ取得します。
-
-```json
-{
-  "symbol": "AAPL", "start_date": "2025-01-01", "end_date": "2025-12-31",
-  "strategy": "sma_cross", "params": {"long_window": 50},
-  "grid": {"short_window": [10, 20]}, "rank_by": "return_pct"
-}
-```
-
-```json
-{
-  "rank_by": "return_pct",
-  "results": [
-    {"rank": 1, "params": {"short_window": 10, "long_window": 50, "max_per": null}, "metrics": {"return_pct": 8.2, "sharpe": 0.92}},
-    {"rank": 2, "params": {"short_window": 20, "long_window": 50, "max_per": null}, "metrics": {"return_pct": 4.1, "sharpe": 0.48}}
-  ]
-}
-```
-
-上のレスポンス例は指標などを抜粋しています。グリッドの各行には順位、解決済みのパラメータ、戦略の指標が含まれます。
-応答の `equity_curve` は比較に使う首位の設定の曲線です。
-
-#### ポートフォリオとウォークフォワード
-
-| エンドポイント | リクエスト | 応答の追加項目 |
-|---|---|---|
-| `POST /backtest/portfolio` | 単一実行の `symbol` を `symbols`（重複のない2〜10銘柄の配列）に置き換え、`allocation`（`equal` または `equal_active`）、`rebalance_every`（正のバー数または `null`）、`rebalance_threshold_pct`（目標比率に対する許容乖離率、既定5）を指定 | `contributions` に銘柄別損益寄与、曲線各行の `holdings` に銘柄別評価額、取引の `reason` に `signal` または `rebalance` |
-| `POST /backtest/walkforward` | グリッド探索の項目に `folds`（2〜50、既定3）と `window`（`rolling` または `anchored`）を追加 | `folds` に学習・検証の期間、選択パラメータ、IS指標、OOS指標、先頭候補を使用したときの `warning`。`robustness` に利益が出たOOS分割の割合と指標の平均悪化幅 |
-
-両方の応答に `metrics`、`benchmark_metrics`、`trades`、`warnings`、`equity_curve` が含まれます。グリッドと両モードの曲線は最大2000点、約定は最大5000件です。ポートフォリオの履歴は最多3銘柄を並行取得し、取得できない場合は銘柄名を含む `422` を返します。判明した通貨が複数ある場合は通貨名と銘柄を含む `422`、通貨が不明な場合は警告を返します。ポートフォリオの決済統計はシグナルによる売りを対象とします。ウォークフォワードの曲線と全体指標はOOS期間を連結して計算します。 [計算方法とCLI](backtestCLI.md)
-
-#### 保存済みバックテスト
-
-Bearerトークンで保存したアカウントの結果を操作します。
-
-| 操作 | リクエスト・応答 |
-|---|---|
-| `POST /backtest/runs` | `kind`（`single`、`grid`、`portfolio`、`walkforward`）、`request`、`result`、任意の `name` と `note` を指定。成功時は `201` と概要 |
-| `GET /backtest/runs` | `runs` に新しい順の概要一覧 |
-| `GET /backtest/runs/{id}` | 概要に検証済みの `request` と保存用の `result` を加えた詳細 |
-| `PATCH /backtest/runs/{id}` | `name` または `note` を更新し、概要を返す。メモの消去は `{"note":null}` |
-| `DELETE /backtest/runs/{id}` | 削除して `204` |
-
-名前は最大120文字、メモは最大2000文字です。名前を省略すると、単一実行は銘柄・戦略・作成日、グリッド探索とウォークフォワードはさらに種類を含めて生成します。ポートフォリオは種類・銘柄数・戦略・作成日を使います。保存用曲線は最大500点、取引は先頭1000件です。保存後の結果の上限は512 KiBで、超過は `413`、件数超過は `409` です。別の利用者のIDや存在しないIDは `404` です。指標は実行応答からクライアントが送った値で、`metrics_source: "client"` がその出所を示します。
-
-| 環境変数 | 既定値 | 動作 |
-|---|---:|---|
-| `BACKTEST_MAX_SPAN_YEARS` | 20 | 開始日からの最大期間（暦年） |
-| `BACKTEST_GRID_MAX_COMBOS` | 100 | グリッドの組み合わせ上限（設定可能範囲1～500） |
-| `BACKTEST_TIMEOUT_SECONDS` | 30 | データ取得と計算を合わせた実行上限（秒） |
-| `BACKTEST_MAX_CONCURRENT_PER_USER` | 1 | 1プロセス内のユーザーごとの同時実行上限。4つの実行・探索ルートで共有 |
-| `BACKTEST_MAX_SAVED_RUNS` | 50 | ユーザーごとの保存済みバックテストの件数上限 |
-
-認証エラーはHTTP `401`、入力や組み合わせ上限の違反は `422`（`detail` に検証エラー）、同時実行上限は `429`（`Retry-After` 付き）、時間超過は `504` です。
-
-```json
-{"detail": "バックテストが制限時間を超えました。期間や条件を見直してください。"}
 ```
 
 ## APIドキュメントUI

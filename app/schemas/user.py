@@ -2,13 +2,12 @@
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, StrictInt
 
-from app.schemas.backtest import RunKind, RunName, RunNote
-from app.schemas.investments import AlertKind, Note, Threshold
 from app.schemas.stock import StockSnapshot
+from app.timeutil import to_db
 from app.validation import Symbol
 
 # --- ユーザー ---
@@ -65,7 +64,7 @@ class TagUpdateRequest(BaseModel):
 
 
 def validate_shares(value: object) -> float:
-    message = "株数は0より大きく10億以下の数値を小数第4位までで入力してください"
+    message = "株数・口数は0より大きく10億以下の数値を小数第4位までで入力してください"
     if type(value) not in (int, float):
         raise ValueError(message)
     shares = Decimal(str(value))
@@ -171,10 +170,12 @@ class ExcludedHolding(BaseModel):
 class ListPortfolio(BaseModel):
     total_value_jpy: float
     stocks_value_jpy: float
+    funds_value_jpy: float
     cash_jpy: int
     cash_ratio_pct: float | None
     by_region: list[PortfolioWeight]
     by_currency: list[PortfolioWeight]
+    by_asset_class: list[PortfolioWeight]
     by_sector: list[PortfolioWeight]
     concentration: Concentration
     usd_jpy: PortfolioFX | None
@@ -191,10 +192,21 @@ class BackupModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
+def validate_backup_timestamp(value: datetime) -> datetime:
+    try:
+        to_db(value)
+    except OverflowError:
+        raise ValueError("バックアップの日付をUTCに変換できません") from None
+    return value
+
+
+BackupTimestamp = Annotated[datetime, AfterValidator(validate_backup_timestamp)]
+
+
 class BackupItem(BackupModel):
     symbol: str
     tags: list[str]
-    added_at: datetime | None
+    added_at: BackupTimestamp | None
     # A migrated legacy holding may exceed the limits on new edits.
     shares: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
 
@@ -208,7 +220,7 @@ class BackupList(BackupModel):
 class BackupMemo(BackupModel):
     symbol: str
     memo: str | None
-    updated_at: datetime
+    updated_at: BackupTimestamp
 
 
 class BackupHolding(BackupModel):
@@ -216,31 +228,9 @@ class BackupHolding(BackupModel):
     shares: Annotated[float, Field(gt=0, allow_inf_nan=False)]
     avg_cost: Annotated[float, Field(ge=0, allow_inf_nan=False)]
     acquired_on: date | None
-    note: Note | None
-    created_at: datetime
+    note: Annotated[str, Field(max_length=2000)] | None
+    created_at: BackupTimestamp
     updated_at: datetime
-
-
-class BackupAlert(BackupModel):
-    symbol: Symbol
-    kind: AlertKind
-    threshold: Threshold
-    enabled: bool
-    note: Note | None
-    created_at: datetime
-    last_triggered_at: datetime | None
-    last_triggered_market_date: date | None = None
-    trigger_count: int = Field(ge=0, le=2**63 - 1)
-    armed: bool
-
-
-class BackupBacktestRun(BackupModel):
-    name: RunName
-    kind: RunKind
-    request: dict[str, Any]
-    result: dict[str, Any]
-    created_at: datetime
-    note: RunNote | None
 
 
 class UserBackupData(BackupModel):
@@ -249,12 +239,13 @@ class UserBackupData(BackupModel):
     username: str
     lists: list[BackupList]
     memos: list[BackupMemo]
-    alerts: list[BackupAlert] = Field(default_factory=list)
-    backtest_runs: list[BackupBacktestRun] = Field(default_factory=list)
 
 
 class UserBackup(UserBackupData):
     holdings: list[BackupHolding] = Field(default_factory=list)
+    # Legacy sections are parsed only to count their entries.
+    alerts: list[object] = Field(default_factory=list)
+    backtest_runs: list[object] = Field(default_factory=list)
 
 
 class ImportCounts(BaseModel):
@@ -263,8 +254,6 @@ class ImportCounts(BaseModel):
     tags: int = 0
     memos: int = 0
     holdings: int = 0
-    alerts: int = 0
-    backtest_runs: int = 0
 
 
 class SkippedEntry(BaseModel):
@@ -274,4 +263,5 @@ class SkippedEntry(BaseModel):
 
 class ImportResult(BaseModel):
     imported: ImportCounts
+    ignored: dict[str, int] = Field(default_factory=dict)
     skipped: list[SkippedEntry]

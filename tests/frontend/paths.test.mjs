@@ -20,14 +20,15 @@ test('every dynamic API path segment is encoded in the actual frontend templates
             }
             for (const symbol of ['^N225', 'BRK.B', '7203.T', 'A/B?# %']) {
                 const userState = { currentUser: { id: 'user/id' }, currentListId: 'list/id' };
-                const actual = Function('symbol', 'state', 'user', 'requestUser', 'item', `return \`${path}\`;`)(
-                    symbol, userState, userState.currentUser, userState.currentUser, { symbol });
+                const actual = Function('symbol', 'state', 'user', 'requestUser', 'item', 'listId', `return \`${path}\`;`)(
+                    symbol, userState, userState.currentUser, userState.currentUser, { symbol }, userState.currentListId);
                 const expected = path.replaceAll('${encodeURIComponent(symbol)}', encodeURIComponent(symbol))
                     .replaceAll('${encodeURIComponent(item.symbol)}', encodeURIComponent(symbol))
                     .replaceAll('${encodeURIComponent(user.id)}', 'user%2Fid')
                     .replaceAll('${encodeURIComponent(requestUser.id)}', 'user%2Fid')
                     .replaceAll('${encodeURIComponent(state.currentUser.id)}', 'user%2Fid')
-                    .replaceAll('${encodeURIComponent(state.currentListId)}', 'list%2Fid');
+                    .replaceAll('${encodeURIComponent(state.currentListId)}', 'list%2Fid')
+                    .replaceAll('${encodeURIComponent(listId)}', 'list%2Fid');
                 assert.equal(actual, expected);
                 paths.add(actual);
             }
@@ -37,7 +38,7 @@ test('every dynamic API path segment is encoded in the actual frontend templates
     const user = '/user/user%2Fid';
     for (const path of [
         `/stock/${symbol}`, `/stock/${symbol}/history`, `/stock/${symbol}/snapshot`,
-        `${user}/default-list`,
+        `${user}/default-list`, `${user}/lists/list%2Fid`,
     ]) {
         assert.ok(paths.has(path), `audit must cover ${path}`);
     }

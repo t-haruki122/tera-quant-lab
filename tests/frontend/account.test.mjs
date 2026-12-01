@@ -91,12 +91,15 @@ test('import result shows counts and treats untrusted entries and reasons as tex
     reset();
     const payload = '"><img src=x onerror=alert(1)>';
     renderImportResult({
-        imported: { lists: 1, items: 2, tags: 3, memos: 4 },
+        imported: { lists: 1, items: 2, tags: 3, memos: 4, holdings: 5 },
+        ignored: { alerts: 2, backtest_runs: 1 },
         skipped: [{ entry: payload, reason: payload }],
     });
     const result = byId('account-import-result');
     assert.equal(result.classList.contains('hidden'), false);
     assert.match(result.textContent, /リスト 1 件、銘柄 2 件、タグ 3 件、メモ 4 件/);
+    assert.match(result.textContent, /保有銘柄 5 件/);
+    assert.match(result.textContent, /旧形式のデータ 3 件を除外しました/);
     assert.match(result.textContent, /スキップ 1 件/);
     assert.ok(result.textContent.endsWith(`${payload} — ${payload}`));
     assert.equal(result.innerHTML, '');
@@ -138,7 +141,7 @@ test('replace import waits for confirmation, keeps errors inline, and returns to
     form.requestSubmit();
     assert.equal(document.activeElement, message);
     assert.match(readFileSync('frontend/index.html', 'utf8'),
-        /id="import-replace-message"[^>]*>リスト（保有株数と現金を含む）、メモ、価格アラート、保存済みバックテストのうち、バックアップに含まれる種類のデータを置き換えますか？/);
+        /id="import-replace-message"[^>]*>リスト（保有株数・口数と現金を含む）、メモをバックアップの内容で置き換えますか？/);
     assert.equal(settings.classList.contains('hidden'), true);
     pressKey(overlay, message, 'Escape');
     assert.equal(overlay.classList.contains('hidden'), true);
@@ -183,7 +186,10 @@ test('Claude token creation shows the exact one-time command and supports secure
         assert.equal(url, '/user/account%2F7/api-tokens');
         assert.equal(options.cache, 'no-store');
         if (options.method === 'POST') {
-            assert.deepEqual(JSON.parse(options.body), { name: 'Claude Code', expires_in_days: 90 });
+            assert.deepEqual(JSON.parse(options.body), {
+                name: 'Claude Code', expires_in_days: 90, current_password: 'current-password',
+            });
+            assert.equal(byId('account-token-password').value, '');
             entries.push({ id: 1, name: 'Claude Code', token_prefix: token.slice(0, 12) });
             return { ok: true, status: 201, json: async () => ({ ...entries[0], token }) };
         }
@@ -193,6 +199,7 @@ test('Claude token creation shows the exact one-time command and supports secure
     byId('account-token-expiry').value = '90';
     await openAccountSettings();
     assert.equal(byId('account-token-empty').classList.contains('hidden'), false);
+    byId('account-token-password').value = 'current-password';
     byId('account-token-form').requestSubmit();
     await tick();
     assert.equal(byId('account-token-once').classList.contains('hidden'), false);
@@ -228,6 +235,21 @@ test('Claude token creation shows the exact one-time command and supports secure
     assert.ok(!JSON.stringify([...cache]).includes(token));
 });
 
+test('incorrect token password clears the field and keeps the session', async () => {
+    reset();
+    bindAccountSettingsEvents();
+    const user = state.currentUser;
+    globalThis.fetch = async (_url, options) => options.method === 'POST'
+        ? { ok: false, status: 403, json: async () => ({ detail: '現在のパスワードが正しくありません' }) }
+        : { ok: true, status: 200, json: async () => [] };
+    await openAccountSettings();
+    byId('account-token-password').value = 'wrong-password';
+    byId('account-token-form').requestSubmit();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(byId('account-token-password').value, '');
+    assert.equal(byId('account-token-error').textContent, '現在のパスワードが正しくありません');
+    assert.equal(state.currentUser, user);
+});
 test('token list treats names as text and revokes only after confirmation', async () => {
     reset();
     bindAccountSettingsEvents();

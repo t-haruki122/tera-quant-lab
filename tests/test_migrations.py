@@ -3,9 +3,11 @@ import importlib
 import logging
 from pathlib import Path
 
+import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.exc import IntegrityError
 
 from app import database
 from app.timeutil import to_db
@@ -28,15 +30,84 @@ def test_fresh_startup_and_second_upgrade_are_idempotent(async_db):
         assert not logger.disabled
         async with engine.connect() as connection:
             tables = await connection.run_sync(lambda conn: inspect(conn).get_table_names())
-            added = {"alembic_version", "api_stats_daily", "price_alerts", "backtest_runs", "symbol_directory", "api_tokens"}
+            added = {
+                "alembic_version", "api_stats_daily", "symbol_directory", "api_tokens",
+                "jq_issues", "jq_fin_summaries", "jq_sync_state", "fund_navs", "portfolio_snapshots",
+            }
             assert set(tables) == set(LegacyBase.metadata.tables) | added
-            assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0010"
+            assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0014"
             columns = await connection.run_sync(lambda conn: inspect(conn).get_columns("users"))
             token_version = next(column for column in columns if column["name"] == "token_version")
             assert not token_version["nullable"]
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_portfolio_snapshot_migration_up_and_down(settings):
+    engine = create_engine(settings.database_url.replace("+aiosqlite", ""))
+    with engine.begin() as conn:
+        upgrade(conn, "0013")
+        conn.execute(text("INSERT INTO users (id, username, password_hash, created_at) "
+                          "VALUES (1, 'keep', 'hash', CURRENT_TIMESTAMP)"))
+        conn.execute(text("INSERT INTO user_lists (id, user_id, name, created_at, updated_at) "
+                          "VALUES (1, 1, 'keep', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"))
+        upgrade(conn, "0014")
+        inspector = inspect(conn)
+        assert inspector.get_pk_constraint("portfolio_snapshots")["constrained_columns"] == ["list_id", "date"]
+        assert {key["options"]["ondelete"] for key in inspector.get_foreign_keys("portfolio_snapshots")} == {"CASCADE"}
+        conn.execute(text("""
+            INSERT INTO portfolio_snapshots
+            VALUES (1, '2026-12-02', 1, 250, 50, '{}', NULL, 1, CURRENT_TIMESTAMP)
+        """))
+        config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0013")
+        assert not inspect(conn).has_table("portfolio_snapshots")
+        assert conn.scalar(text("SELECT name FROM user_lists WHERE id = 1")) == "keep"
+        assert conn.scalar(text("SELECT count(*) FROM sqlite_master WHERE name LIKE 'portfolio_snapshots_delete_%'")) == 0
+        upgrade(conn)
+        assert conn.scalar(text("SELECT count(*) FROM portfolio_snapshots")) == 0
+    engine.dispose()
+
+
+def test_upgrade_0013_removes_retired_tables_and_downgrade_restores_schema(settings):
+    engine = create_engine(settings.database_url.replace("+aiosqlite", ""))
+    with engine.begin() as connection:
+        upgrade(connection, "0012")
+        connection.execute(text("INSERT INTO users (id, username, password_hash, created_at) "
+                                "VALUES (1, 'keep', 'hash', CURRENT_TIMESTAMP)"))
+        connection.execute(text("INSERT INTO price_alerts (user_id, symbol, kind, threshold, created_at) "
+                                "VALUES (1, 'AAPL', 'above', 100, CURRENT_TIMESTAMP)"))
+        connection.execute(text("INSERT INTO backtest_runs (user_id, name, kind, request, summary, result, created_at) "
+                                "VALUES (1, 'old', 'single', '{}', '{}', '{}', CURRENT_TIMESTAMP)"))
+        connection.execute(text("""
+            INSERT INTO api_stats_daily (date, endpoint, hits, errors, total_ms)
+            VALUES ('2026-11-25', '/backtest/runs/{run_id}', 1, 0, 1),
+                   ('2026-11-25', '/user/{user_id}/alerts/check', 1, 0, 1),
+                   ('2026-11-25', '/stock/{symbol}', 1, 0, 1)
+        """))
+        retired_schema = text("SELECT type, name, sql FROM sqlite_master "
+                              "WHERE tbl_name IN ('price_alerts', 'backtest_runs') ORDER BY type, name")
+        prior_schema = connection.execute(retired_schema).all()
+        assert len(prior_schema) == 4
+
+        upgrade(connection, "0013")
+        assert connection.execute(retired_schema).all() == []
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0013"
+        endpoints = text("SELECT endpoint FROM api_stats_daily")
+        assert connection.scalars(endpoints).all() == ["/stock/{symbol}"]
+
+        config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0012")
+        assert connection.execute(retired_schema).all() == prior_schema
+        assert connection.scalar(text("SELECT count(*) FROM price_alerts")) == 0
+        assert connection.scalar(text("SELECT count(*) FROM backtest_runs")) == 0
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0012"
+        assert connection.scalar(text("SELECT username FROM users WHERE id = 1")) == "keep"
+        assert connection.scalars(endpoints).all() == ["/stock/{symbol}"]
+    engine.dispose()
 
 
 def test_symbol_directory_upgrade_downgrade(settings):
@@ -56,6 +127,30 @@ def test_symbol_directory_upgrade_downgrade(settings):
         assert not inspect(connection).has_table(table)
         assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0007"
         assert connection.scalar(text("SELECT username FROM users WHERE id = 1")) == "keep"
+    engine.dispose()
+
+
+def test_fund_nav_upgrade_uniqueness_and_downgrade(settings):
+    engine = create_engine(settings.database_url.replace("+aiosqlite", ""))
+    with engine.begin() as connection:
+        upgrade(connection, "0011")
+        connection.execute(text("INSERT INTO users (id, username, password_hash, created_at) "
+                                "VALUES (1, 'keep', 'hash', CURRENT_TIMESTAMP)"))
+        assert not inspect(connection).has_table("fund_navs")
+        upgrade(connection, "0012")
+        assert inspect(connection).get_pk_constraint("fund_navs")["constrained_columns"] == ["association_code", "base_date"]
+        insert = text("INSERT INTO fund_navs (association_code, base_date, nav, fund_name, fetched_at, stats) "
+                      "VALUES ('0331418A', :day, 35610, 'オルカン', CURRENT_TIMESTAMP, '{}')")
+        connection.execute(insert, {"day": "2026-11-27"})
+        connection.execute(insert, {"day": "2026-11-30"})
+        with pytest.raises(IntegrityError):
+            connection.execute(insert, {"day": "2026-11-27"})
+        config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0011")
+        assert not inspect(connection).has_table("fund_navs")
+        assert inspect(connection).has_table("jq_fin_summaries")
+        assert connection.scalar(text("SELECT username FROM users WHERE id=1")) == "keep"
     engine.dispose()
 
 
@@ -104,6 +199,30 @@ def test_financial_currency_upgrade_and_downgrade_preserve_amounts(settings):
         assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0009"
         assert "currency" not in {column["name"] for column in inspect(connection).get_columns("financials")}
         assert connection.execute(amounts).all() == before
+    engine.dispose()
+
+
+def test_jquants_upgrade_downgrade_indexes_and_existing_data(settings):
+    engine = create_engine(settings.database_url.replace("+aiosqlite", ""))
+    with engine.begin() as connection:
+        upgrade(connection, "0010")
+        connection.execute(text("INSERT INTO users (id, username, password_hash, created_at) "
+                                "VALUES (1, 'keep', 'hash', CURRENT_TIMESTAMP)"))
+        upgrade(connection, "0011")
+        inspector = inspect(connection)
+        tables = {"jq_issues", "jq_fin_summaries", "jq_sync_state"}
+        assert tables <= set(inspector.get_table_names())
+        assert inspector.get_pk_constraint("jq_fin_summaries")["constrained_columns"] == ["disc_no"]
+        assert {tuple(index["column_names"]) for index in inspector.get_indexes("jq_fin_summaries")} == {
+            ("code5", "period_end"), ("symbol", "disclosed_date"),
+        }
+        connection.execute(text("INSERT INTO jq_sync_state VALUES ('last_synced_date', '2026-09-04')"))
+        config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0010")
+        assert not tables & set(inspect(connection).get_table_names())
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0010"
+        assert connection.scalar(text("SELECT username FROM users WHERE id=1")) == "keep"
     engine.dispose()
 
 
@@ -333,7 +452,7 @@ def test_upgrade_populated_0006_moves_holdings_to_default_list_and_downgrades(se
             VALUES (1, 'AAPL', 'above', 200, CURRENT_TIMESTAMP)
         """))
 
-        upgrade(connection)
+        upgrade(connection, "0007")
         assert not inspect(connection).has_table("portfolio_holdings")
         assert connection.execute(text("SELECT name, cash_jpy FROM user_lists WHERE user_id=2")).one() == ("マイリスト", None)
         expected = [

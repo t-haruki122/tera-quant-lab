@@ -1,6 +1,8 @@
 """UTC clocks and the single SQLite datetime conversion boundary."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
+
+JST = timezone(timedelta(hours=9), "JST")
 
 
 def utcnow() -> datetime:

@@ -3,17 +3,27 @@
 from datetime import UTC, datetime, timedelta
 
 import jwt
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import HTTPConnection
 
 from app.config import get_settings
 from app.database import get_db
 from app.models.db_models import User
+from app.rate_limit import client_ip, limiter
 from app.services.api_token_service import TOKEN_PREFIX, find_token_user
 from app.validation import SQLiteID
 
-bearer = HTTPBearer(auto_error=False)
+
+class SingleAuthorizationBearer(HTTPBearer):
+    async def __call__(self, request: HTTPConnection) -> HTTPAuthorizationCredentials | None:
+        if len(request.headers.getlist("authorization")) > 1:
+            require_authenticated_user(None)
+        return await super().__call__(request)
+
+
+bearer = SingleAuthorizationBearer(auto_error=False)
 AUTH_REQUIRED = "有効な認証トークンが必要です"
 
 
@@ -72,6 +82,20 @@ def require_authenticated_user(user: User | None) -> User:
             headers={"WWW-Authenticate": "Bearer"},
         )
     return user
+
+
+async def check_current_password(user: User, password: str, request: Request, *, status_code: int = 400) -> None:
+    from app.services.user_service import verify_current_password
+
+    settings = get_settings()
+    ip = client_ip(request, settings)
+    if settings.rate_limit_enabled:
+        limiter.begin_login(ip, user.username, settings)
+    valid = await verify_current_password(user, password)
+    if settings.rate_limit_enabled:
+        limiter.finish_login(ip, user.username, settings, success=valid)
+    if not valid:
+        raise HTTPException(status_code, "現在のパスワードが正しくありません")
 
 
 async def require_user_owner(

@@ -178,7 +178,6 @@ test('all symbol inputs declare their name, popup relationship and initial state
     for (const [inputId, listId] of [
         ['search-input', 'search-symbol-options'],
         ['list-add-modal-input', 'list-add-symbol-options'],
-        ['backtest-symbol', 'backtest-symbol-options'],
     ]) {
         assert.match(html, new RegExp(`<label[^>]+for="${inputId}"`));
         assert.match(html, new RegExp(`<input[^>]+id="${inputId}"[^>]+role="combobox"[^>]+aria-expanded="false"[^>]+aria-controls="${listId}"`));

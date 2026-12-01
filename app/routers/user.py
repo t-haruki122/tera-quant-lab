@@ -3,15 +3,22 @@
 import json
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import create_access_token, require_authenticated_user, require_read_owner, require_user_owner
+from app.auth import (
+    check_current_password,
+    create_access_token,
+    require_authenticated_user,
+    require_read_owner,
+    require_user_owner,
+)
 from app.config import get_settings
 from app.database import get_db
 from app.models.db_models import User
 from app.rate_limit import client_ip, limiter
+from app.schemas.portfolio import PortfolioHistory, PortfolioRisk
 from app.schemas.user import (
     CashRequest,
     ChangePasswordRequest,
@@ -36,11 +43,19 @@ from app.schemas.user import (
     UserRegisterRequest,
     UserResponse,
 )
-from app.services import user_backup_service, user_service, watchlist_service
+from app.services import (
+    fund_service,
+    portfolio_snapshot_service,
+    risk_service,
+    user_backup_service,
+    user_service,
+    watchlist_service,
+)
 from app.timeutil import utcnow
-from app.validation import SQLiteID, Symbol
+from app.validation import PORTFOLIO_HISTORY_MAX_DAYS, RiskPeriod, SQLiteID, Symbol, fund_code
 
 router = APIRouter(prefix="/user", tags=["user"])
+REGISTRATION_DISABLED = "新規登録は無効になっています"
 
 
 def user_response(user: User, version: int | None = None) -> UserResponse:
@@ -55,19 +70,13 @@ def check_password_policy(password: str) -> None:
         raise HTTPException(400, str(e)) from e
 
 
-async def check_current_password(user: User, password: str, request: Request) -> None:
-    settings = get_settings()
-    ip = client_ip(request, settings)
-    if settings.rate_limit_enabled:
-        limiter.begin_login(ip, user.username, settings)
-    valid = await user_service.verify_current_password(user, password)
-    if settings.rate_limit_enabled:
-        limiter.finish_login(ip, user.username, settings, success=valid)
-    if not valid:
-        raise HTTPException(400, "現在のパスワードが正しくありません")
-
-
 # ========== ユーザー認証 ==========
+
+@router.get("/registration-status", summary="新規登録の可否を取得")
+async def registration_status(response: Response, db: AsyncSession = Depends(get_db)) -> dict[str, bool]:
+    response.headers["Cache-Control"] = "no-store"
+    return {"enabled": await user_service.registration_enabled(get_settings().registration_mode, db)}
+
 
 @router.post(
     "/register",
@@ -78,6 +87,8 @@ async def check_current_password(user: User, password: str, request: Request) ->
 async def register(req: UserRegisterRequest, request: Request, db: AsyncSession = Depends(get_db)):
     """ユーザー登録"""
     settings = get_settings()
+    if not await user_service.registration_enabled(settings.registration_mode, db):
+        raise HTTPException(403, REGISTRATION_DISABLED)
     if settings.rate_limit_enabled:
         limiter.register(client_ip(request, settings), settings)
     if not req.username or len(req.username) < 2:
@@ -85,8 +96,10 @@ async def register(req: UserRegisterRequest, request: Request, db: AsyncSession 
     check_password_policy(req.password)
 
     try:
-        user = await user_service.register_user(req.username, req.password, db)
+        user = await user_service.register_user(req.username, req.password, settings.registration_mode, db)
         return user_response(user)
+    except user_service.RegistrationDisabled:
+        raise HTTPException(403, REGISTRATION_DISABLED) from None
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
 
@@ -129,9 +142,8 @@ async def change_password(
 
 @router.post("/{user_id}/logout-all", status_code=204, summary="すべての端末からログアウト")
 async def logout_all(user: User = Depends(require_user_owner), db: AsyncSession = Depends(get_db)):
-    if await user_service.invalidate_tokens(user, db) is None:
+    if not await user_service.logout_all(user, db):
         require_authenticated_user(None)
-    await db.commit()
 
 
 @router.delete("/{user_id}", status_code=204, summary="アカウントを削除")
@@ -149,6 +161,7 @@ async def export_account(
     response: Response, user: User = Depends(require_user_owner), db: AsyncSession = Depends(get_db),
 ):
     response.headers["Content-Disposition"] = f'attachment; filename="watchlists-{utcnow().date()}.json"'
+    response.headers["Cache-Control"] = "no-store"
     return await user_backup_service.export_backup(user, db)
 
 
@@ -171,16 +184,14 @@ async def import_account(
             for error in e.errors(include_input=False)
         ]
         raise HTTPException(422, errors) from e
-    if backup.version not in (1, 2, 3, user_backup_service.BACKUP_VERSION):
+    if backup.version not in (1, 2, 3, 4, user_backup_service.BACKUP_VERSION):
         raise HTTPException(422, "対応していないバックアップのバージョンです")
-    expected = {"alerts"} if backup.version >= 2 else set()
-    if backup.version in (2, 3):
-        expected.add("holdings")
-    if backup.version >= 3:
-        expected.add("backtest_runs")
-    if backup.model_fields_set & {"holdings", "alerts", "backtest_runs"} != expected:
+    has_legacy_holdings = "holdings" in backup.model_fields_set
+    has_removed_sections = bool(backup.model_fields_set & {"alerts", "backtest_runs"})
+    if (has_legacy_holdings != (backup.version in (2, 3))
+            or (backup.version == user_backup_service.BACKUP_VERSION and has_removed_sections)):
         raise HTTPException(422, "バックアップの形式が正しくありません")
-    return await user_backup_service.import_backup(user.id, backup, mode, db)
+    return await user_backup_service.import_backup(user, backup, mode, db)
 
 
 @router.get(
@@ -276,6 +287,33 @@ async def list_summary(
         raise HTTPException(404, str(e)) from e
 
 
+@router.get("/{user_id}/lists/{list_id}/history", response_model=PortfolioHistory, summary="保有資産の評価額履歴を取得")
+async def list_history(
+    list_id: SQLiteID, response: Response, user: User = Depends(require_read_owner), db: AsyncSession = Depends(get_db),
+    days: int = Query(365, ge=1, le=PORTFOLIO_HISTORY_MAX_DAYS),
+):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await portfolio_snapshot_service.get_history(user.id, list_id, days, db)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from e
+
+
+@router.get("/{user_id}/lists/{list_id}/risk", response_model=PortfolioRisk, summary="保有資産のリスク指標を取得")
+async def list_risk(
+    list_id: SQLiteID, request: Request, response: Response,
+    user: User = Depends(require_read_owner), db: AsyncSession = Depends(get_db), period: RiskPeriod = "1y",
+):
+    response.headers["Cache-Control"] = "no-store"
+    limiter.data(request, get_settings(), user_id=user.id)
+    try:
+        return await risk_service.get_risk(user.id, list_id, period, db)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from e
+    except risk_service.PortfolioChanged:
+        raise HTTPException(409, "保有資産が更新されました。もう一度お試しください。") from None
+
+
 @router.put("/{user_id}/lists/{list_id}/cash", response_model=CashRequest, summary="リストの現金を設定")
 async def set_list_cash(
     list_id: SQLiteID, req: CashRequest, user: User = Depends(require_user_owner), db: AsyncSession = Depends(get_db),
@@ -287,7 +325,7 @@ async def set_list_cash(
     return req
 
 
-@router.put("/{user_id}/lists/{list_id}/items/{symbol}/shares", response_model=SharesRequest, summary="銘柄の株数を設定")
+@router.put("/{user_id}/lists/{list_id}/items/{symbol}/shares", response_model=SharesRequest, summary="銘柄の株数・口数を設定")
 async def set_item_shares(
     list_id: SQLiteID, symbol: Symbol, req: SharesRequest,
     user: User = Depends(require_user_owner), db: AsyncSession = Depends(get_db),
@@ -307,7 +345,10 @@ async def list_csv(list_id: SQLiteID, user: User = Depends(require_user_owner), 
         raise HTTPException(404, str(e)) from e
     return Response(
         content, media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="watchlist-{list_id}-{utcnow().date()}.csv"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="watchlist-{list_id}-{utcnow().date()}.csv"',
+            "Cache-Control": "no-store",
+        },
     )
 
 
@@ -368,6 +409,8 @@ async def add_item(
     user_id: SQLiteID, list_id: SQLiteID, req: ListItemAddRequest, db: AsyncSession = Depends(get_db)
 ):
     """リストに銘柄を追加"""
+    if fund_code(req.symbol) is not None:
+        await fund_service.get_fund(req.symbol, db)
     try:
         item = await user_service.add_list_item(user_id, list_id, req.symbol, req.tags, db)
         return ListItemResponse(

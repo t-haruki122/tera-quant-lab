@@ -69,20 +69,20 @@ class MCPGateway:
         settings = get_settings()
         hosts = request.headers.getlist("host")
         host = hosts[0].lower() if len(hosts) == 1 else ""
-        if settings.mcp_allowed_hosts and not any(
+        if not host or (settings.mcp_allowed_hosts and not any(
             host == allowed.lower() or (allowed.endswith(":*") and host.rpartition(":")[0] == allowed[:-2].lower()
                                        and host.rpartition(":")[2].isascii() and host.rpartition(":")[2].isdecimal())
             for allowed in settings.mcp_allowed_hosts
-        ):
+        )):
             raise HTTPException(421, "許可されていないホストです")
 
         origins = request.headers.getlist("origin")
         default_port = ":443" if request.url.scheme == "https" else ":80"
         own_origin = f"{request.url.scheme}://{host.removesuffix(default_port)}"
-        if origins and (not host or origins != [own_origin]):
+        if origins and origins != [own_origin]:
             raise HTTPException(403, "許可されていないオリジンです")
 
-        credentials = await bearer(request) if len(request.headers.getlist("authorization")) == 1 else None
+        credentials = await bearer(request)
         if credentials is None:
             require_authenticated_user(None)
             return

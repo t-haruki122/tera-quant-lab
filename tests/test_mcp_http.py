@@ -49,6 +49,8 @@ def test_mcp_http_auth_and_origins(client, users, settings, monkeypatch, caplog)
 
     headers = {**bearer(valid), **RPC_HEADERS}
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    ambiguous_host = [*headers.items(), ("Host", "tql-lxc:8000"), ("Host", "other.invalid")]
+    assert client.post(ORIGIN + "/mcp", headers=ambiguous_host, json=body).status_code == 421
     assert client.post(ORIGIN + "/mcp", headers={**headers, "Origin": "https://foreign.invalid"}, json=body).status_code == 403
     with caplog.at_level(logging.DEBUG):
         allowed = client.post(ORIGIN + "/mcp/", headers={**headers, "Origin": ORIGIN, "X-Request-ID": valid}, json=body)
@@ -96,6 +98,13 @@ def test_mcp_sdk_calls_and_concurrent_user_isolation(client, users, monkeypatch)
             assert result.structured_content["price"]["price"] == 185
             assert result.structured_content["profile"]["name"] == "AAPL"
             assert result.structured_content["indicators"]["mix_index"] == 66
+            risk = await mcp.call_tool("get_portfolio_risk", {})
+            assert not risk.is_error and risk.structured_content["list_id"] == users[0]["list_id"]
+            assert risk.structured_content["observation_count"] == 0
+            history = await mcp.call_tool("get_portfolio_history", {"list_id": users[0]["list_id"], "days": 7})
+            assert not history.is_error and history.structured_content["history"] == []
+            forbidden = await mcp.call_tool("get_portfolio_risk", {"list_id": users[1]["list_id"]})
+            assert forbidden.is_error
 
         arrived = asyncio.Event()
         ids = set()

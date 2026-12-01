@@ -5,10 +5,11 @@ from functools import lru_cache
 from ipaddress import IPv4Network, IPv6Network, ip_network
 from typing import Annotated, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode
 
 DEV_SECRET_KEY = "development-only-change-this-secret-key"
+RegistrationMode = Literal["first_user", "open", "closed"]
 SECRET_KEY_MESSAGE = "SECRET_KEY に既定値以外の32文字以上の秘密鍵を設定してください。"
 
 
@@ -20,11 +21,11 @@ class Settings(BaseSettings):
 
     # Authentication: override SECRET_KEY for every deployed instance.
     secret_key: str = Field(default=DEV_SECRET_KEY, min_length=1)
+    registration_mode: RegistrationMode = "first_user"
     access_token_expire_minutes: int = Field(default=1440, gt=0)
     user_import_max_bytes: int = Field(default=33_554_432, gt=0)
     watchlist_summary_concurrency: int = Field(default=8, gt=0)
-    price_alert_max_per_user: int = Field(default=100, gt=0)
-    alert_cooldown_minutes: int = Field(default=60, gt=0)
+    portfolio_snapshots_enabled: bool = True
 
     # Same-origin frontend needs no CORS. Cookies are never enabled.
     cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=list)
@@ -59,14 +60,14 @@ class Settings(BaseSettings):
     cache_warm_concurrency: int = Field(default=2, gt=0)
     symbol_directory_enabled: bool = True
     symbol_directory_max_age_days: int = Field(default=7, gt=0)
+    jquants_api_key: SecretStr | None = None
+    jquants_enabled: bool = True
+    jquants_requests_per_minute: int = Field(default=5, gt=0)
+    jquants_base_url: str = "https://api.jquants.com/v2"
+    jquants_history_years: int = Field(default=2, ge=1, le=20)
+    jquants_delay_weeks: int = Field(default=12, ge=0, le=52)
     yfinance_cache_dir: str = ""
     stats_flush_seconds: float = Field(default=60, gt=0, allow_inf_nan=False)
-
-    backtest_max_span_years: int = Field(default=20, ge=1, le=9999)
-    backtest_grid_max_combos: int = Field(default=100, ge=1, le=500)
-    backtest_timeout_seconds: float = Field(default=30, gt=0, allow_inf_nan=False)
-    backtest_max_concurrent_per_user: int = Field(default=1, gt=0)
-    backtest_max_saved_runs: int = Field(default=50, gt=0)
 
     # Cache TTL (seconds)
     cache_ttl_current_price: int = 60        # 1分
@@ -108,14 +109,29 @@ class Settings(BaseSettings):
     app_version: str = "1.0.0"
     app_env: Literal["development", "production"] = "development"
 
-    model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
+    # Existing deployments may have keys that are no longer supported.
+    model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
+
+    @field_validator("jquants_api_key", mode="before")
+    @classmethod
+    def normalize_jquants_key(cls, value):
+        return (value.strip() or None) if isinstance(value, str) else value
+
+    @property
+    def jquants_active(self) -> bool:
+        return self.jquants_enabled and bool(self.jquants_api_key)
 
     def has_weak_secret(self) -> bool:
-        return self.secret_key == DEV_SECRET_KEY or len(self.secret_key) < 32
+        secret = self.secret_key.strip()
+        return secret == DEV_SECRET_KEY or len(secret) < 32
 
     def validate_startup(self) -> None:
-        if self.app_env == "production" and self.has_weak_secret():
+        if not self.has_weak_secret():
+            return
+        if self.app_env == "production":
             raise RuntimeError(f"APP_ENV=production: {SECRET_KEY_MESSAGE}")
+        if self.host.lower() not in {"127.0.0.1", "::1", "localhost"}:
+            raise RuntimeError(f"HOST={self.host}（ループバック以外）: {SECRET_KEY_MESSAGE}")
 
 
 @lru_cache

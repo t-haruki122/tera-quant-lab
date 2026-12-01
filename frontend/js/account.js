@@ -39,7 +39,7 @@ export function closeAccountSettings() {
     byId('account-token-name').value = 'Claude Code';
     byId('account-token-expiry').value = '90';
     for (const id of ['account-current-password', 'account-new-password', 'account-confirm-password',
-        'account-delete-username', 'account-delete-password', 'account-import-file']) {
+        'account-delete-username', 'account-delete-password', 'account-import-file', 'account-token-password']) {
         byId(id).value = '';
     }
     byId('account-import-mode').value = 'merge';
@@ -152,8 +152,11 @@ async function createToken(event) {
         if (byId('account-token-create').disabled) return;
         const name = byId('account-token-name').value.trim();
         const expires_in_days = Number(byId('account-token-expiry').value) || null;
+        const passwordField = byId('account-token-password');
+        const current_password = passwordField.value;
+        passwordField.value = '';
         const { id, token } = await fetchAPI(tokensPath(user), {
-            method: 'POST', cache: 'no-store', body: JSON.stringify({ name, expires_in_days }),
+            method: 'POST', cache: 'no-store', body: JSON.stringify({ name, expires_in_days, current_password }),
         });
         if (session !== tokenPanelSession) return;
         createdTokenId = id;
@@ -223,11 +226,12 @@ export function submitAccountDeletion(event) {
 }
 
 export function renderImportResult(result) {
-    const { lists, items, tags, memos, holdings = 0, alerts = 0, backtest_runs = 0 } = result.imported;
+    const { lists, items, tags, memos, holdings = 0 } = result.imported;
+    const ignored = Object.values(result.ignored ?? {}).reduce((total, count) => total + count, 0);
     const lines = [
         `取り込み結果　リスト ${lists} 件、銘柄 ${items} 件、タグ ${tags} 件、メモ ${memos} 件`,
-        `保有銘柄 ${holdings} 件、価格アラート ${alerts} 件`,
-        `保存済みバックテスト ${backtest_runs} 件`,
+        `保有銘柄 ${holdings} 件`,
+        ...(ignored ? [`旧形式のデータ ${ignored} 件を除外しました`] : []),
         `スキップ ${result.skipped.length} 件`,
         ...result.skipped.map(({ entry, reason }) => `${entry} — ${reason}`),
     ];
@@ -251,7 +255,6 @@ function requestImport(event) {
         const result = await fetchAPI(`${path}/import?mode=${encodeURIComponent(mode)}`, { method: 'POST', body: file });
         input.value = '';
         renderImportResult(result);
-        document.dispatchEvent(new Event('investmentchange'));
         if (mode === 'replace') resetListSession();
         await loadDefaultList(mode === 'replace' ? '' : state.currentListId);
     };

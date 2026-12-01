@@ -41,7 +41,6 @@
                 ダッシュボード
             </button>
             <button class="nav-btn" id="btn-market-view" type="button">経済指標</button>
-            <button class="nav-btn" id="btn-backtest-view" type="button">バックテスト</button>
             <!-- アカウントボタン -->
             <div class="account-section">
                 <button class="nav-btn account-btn" id="account-btn" type="button" aria-label="ログイン、ユーザーメニュー"
@@ -56,8 +55,8 @@
                         <div class="account-menu-username" id="account-menu-username"></div>
                     </div>
                     <div class="account-menu-guest" id="account-menu-guest" role="presentation">
-                        <button class="account-menu-item" type="button" data-auth-mode="login" role="menuitem" tabindex="-1">ログイン</button>
-                        <button class="account-menu-item" type="button" data-auth-mode="register" role="menuitem" tabindex="-1">新規登録</button>
+                        <button class="account-menu-item" id="guest-login" type="button" data-auth-mode="login" role="menuitem" tabindex="-1">ログイン</button>
+                        <button class="account-menu-item hidden" id="guest-register" type="button" data-auth-mode="register" role="menuitem" tabindex="-1">新規登録</button>
                     </div>
                     <button class="account-menu-item" id="account-menu-stats" type="button" role="menuitem" tabindex="-1">システム統計</button>
                     <button class="account-menu-item hidden" id="account-menu-settings" type="button" role="menuitem" tabindex="-1">アカウント設定</button>
@@ -85,7 +84,7 @@
                 </div>
                 <div class="auth-error hidden" id="auth-error" role="alert"></div>
                 <button class="btn-primary" id="auth-submit-btn" type="button">ログイン</button>
-                <div class="auth-toggle">
+                <div class="auth-toggle hidden" id="auth-toggle">
                     <span id="auth-toggle-text">アカウントをお持ちでない方は</span>
                     <a href="#" id="auth-toggle-link">新規登録</a>
                 </div>
@@ -103,6 +102,7 @@
                 <fieldset class="account-settings-fields" id="account-settings-fields" aria-labelledby="account-settings-title" tabindex="-1">
                     <form class="account-settings-section" id="account-password-form">
                         <h4>パスワード変更</h4>
+                        <p class="text-muted">パスワードを変更してもAPIトークンは引き続き使用できます。</p>
                         <div class="form-group">
                             <label for="account-current-password">現在のパスワード</label>
                             <input id="account-current-password" type="password" autocomplete="current-password" required>
@@ -121,9 +121,9 @@
                     </form>
                     <section class="account-settings-section">
                         <h4>ログイン中の端末</h4>
-                        <p class="text-muted">このブラウザーを含むすべての端末で再ログインが必要になります。</p>
+                        <p class="text-muted">このブラウザーを含むすべての端末で再ログインが必要になります。APIトークンも無効になります。</p>
                         <p class="auth-error hidden" id="account-logout-error" role="alert"></p>
-                        <button class="account-action" id="account-logout-all" type="button">他の端末からログアウト</button>
+                        <button class="account-action" id="account-logout-all" type="button">すべての端末からログアウト</button>
                     </section>
                     <section class="account-settings-section">
                         <h4>ウォッチリストとメモ</h4>
@@ -147,7 +147,7 @@
                     </section>
                     <section class="account-settings-section" aria-labelledby="account-tokens-title">
                         <h4 id="account-tokens-title">Claude 連携（APIトークン）</h4>
-                        <p class="text-muted">Claude はウォッチリスト、保有資産、アラート、株価データを参照し、結果を保存せずにバックテストを実行できます。データや設定は変更できません。トークンの全文は作成時に一度だけ表示されます。漏えいした場合はここで無効化してください。</p>
+                        <p class="text-muted">Claude はウォッチリスト、保有資産、株価データを読み取り専用で参照できます。トークンの全文は作成時に一度だけ表示されます。漏えいした場合はここで無効化してください。</p>
                         <form id="account-token-form">
                             <div class="form-group">
                                 <label for="account-token-name">トークン名</label>
@@ -161,6 +161,10 @@
                                     <option value="90" selected>90日</option>
                                     <option value="365">365日</option>
                                 </select>
+                            </div>
+                            <div class="form-group">
+                                <label for="account-token-password">現在のパスワード</label>
+                                <input id="account-token-password" type="password" autocomplete="current-password" required>
                             </div>
                             <button class="account-action" id="account-token-create" type="submit">トークンを作成</button>
                         </form>
@@ -190,7 +194,7 @@
                     </section>
                     <form class="account-settings-section" id="account-delete-form">
                         <h4>アカウント削除</h4>
-                        <p class="text-muted">すべてのリスト、タグ、メモ、保有株数と現金、価格アラート、保存済みバックテスト、APIトークンが削除されます。</p>
+                        <p class="text-muted">すべてのリスト、タグ、メモ、保有株数・口数と現金、APIトークンが削除されます。</p>
                         <div class="form-group">
                             <label for="account-delete-username">確認のためユーザー名を入力</label>
                             <input id="account-delete-username" type="text" autocomplete="off" required>
@@ -214,7 +218,7 @@
                 <button class="modal-close" id="import-replace-close" type="button" aria-label="閉じる">✕</button>
             </div>
             <form class="modal-body" id="import-replace-form">
-                <p class="modal-message" id="import-replace-message" tabindex="-1">リスト（保有株数と現金を含む）、メモ、価格アラート、保存済みバックテストのうち、バックアップに含まれる種類のデータを置き換えますか？</p>
+                <p class="modal-message" id="import-replace-message" tabindex="-1">リスト（保有株数・口数と現金を含む）、メモをバックアップの内容で置き換えますか？</p>
                 <p class="auth-error hidden" id="import-replace-error" role="alert"></p>
                 <div class="modal-actions">
                     <button class="account-action" id="import-replace-cancel" type="button">キャンセル</button>
@@ -262,53 +266,6 @@
         </div>
     </div>
 
-    <div class="modal-overlay hidden" id="alert-editor-overlay">
-        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="alert-editor-title" tabindex="-1">
-            <div class="modal-header">
-                <h3 id="alert-editor-title">価格アラートを追加</h3>
-                <button class="modal-close" id="alert-editor-close" type="button" aria-label="閉じる">✕</button>
-            </div>
-            <form class="modal-body" id="alert-editor-form" novalidate>
-                <label class="form-group">ティッカー<input id="alert-symbol" maxlength="20" autocomplete="off" required></label>
-                <label class="form-group">条件
-                    <select id="alert-kind">
-                        <option value="above">指定価格以上</option>
-                        <option value="below">指定価格以下</option>
-                        <option value="change_pct">当日の騰落率（絶対値）</option>
-                    </select>
-                </label>
-                <label class="form-group"><span id="alert-threshold-label">基準価格（銘柄の通貨）</span>
-                    <input id="alert-threshold" type="number" min="0" step="any" required>
-                </label>
-                <label class="toggle-label"><input id="alert-enabled" type="checkbox">有効</label>
-                <label class="form-group">メモ（任意）<textarea id="alert-note" rows="2" maxlength="2000"></textarea></label>
-                <p class="auth-error hidden" id="alert-editor-error" role="alert"></p>
-                <div class="modal-actions">
-                    <button class="account-action" id="alert-editor-cancel" type="button">キャンセル</button>
-                    <button class="account-action" id="alert-editor-submit" type="submit">保存</button>
-                </div>
-            </form>
-        </div>
-    </div>
-
-    <div class="modal-overlay hidden" id="alert-delete-overlay">
-        <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="alert-delete-title" tabindex="-1">
-            <div class="modal-header">
-                <h3 id="alert-delete-title">削除を確認</h3>
-                <button class="modal-close" id="alert-delete-close" type="button" aria-label="閉じる">✕</button>
-            </div>
-            <form class="modal-body" id="alert-delete-form">
-                <p class="modal-message" id="alert-delete-message" tabindex="-1"></p>
-                <p class="auth-error hidden" id="alert-delete-error" role="alert"></p>
-                <div class="modal-actions">
-                    <button class="account-action" id="alert-delete-cancel" type="button">キャンセル</button>
-                    <button class="account-action account-action-danger" id="alert-delete-submit" type="submit">削除する</button>
-                </div>
-            </form>
-        </div>
-    </div>
-
-
     <!-- 銘柄追加モーダル -->
     <div class="modal-overlay hidden" id="list-add-modal-overlay">
         <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="list-add-modal-title" tabindex="-1">
@@ -318,7 +275,7 @@
             </div>
             <div class="modal-body">
                 <div class="form-group symbol-combobox">
-                    <label for="list-add-modal-input">会社名・ティッカー</label>
+                    <label for="list-add-modal-input">銘柄名・ティッカー・協会コード</label>
                     <input type="text" id="list-add-modal-input" placeholder="例: トヨタ、AAPL" autocomplete="off"
                         role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="list-add-symbol-options">
                     <div class="symbol-options" id="list-add-symbol-options" role="listbox" aria-label="追加する銘柄の候補" hidden></div>
@@ -336,8 +293,8 @@
             <div class="search-container">
                 <div class="search-input-wrapper symbol-combobox">
                     <svg class="search-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                    <label class="visually-hidden" for="search-input">会社名・ティッカー</label>
-                    <input type="text" id="search-input" aria-describedby="search-error" placeholder="会社名・ティッカー（例: NTT、AAPL）" autocomplete="off"
+                    <label class="visually-hidden" for="search-input">銘柄名・ティッカー・協会コード</label>
+                    <input type="text" id="search-input" aria-describedby="search-error" placeholder="銘柄名・コード（例: NTT、オルカン）" autocomplete="off"
                         role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="search-symbol-options">
                     <button id="search-btn" type="button" aria-label="銘柄を検索">
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
@@ -353,8 +310,8 @@
         <section id="welcome-section" class="welcome-section">
             <div class="welcome-content">
                 <div class="welcome-icon">🔍</div>
-                <h2>銘柄を検索しましょう</h2>
-                <p>上の検索バーにティッカーシンボルを入力すると、<br>株価・財務情報・投資指数などの詳細情報を確認できます。</p>
+                <h1>銘柄を検索しましょう</h1>
+                <p>銘柄名やコードで検索すると、株価や投資信託の基準価額などを確認できます。</p>
                 <div class="welcome-examples">
                     <button type="button" class="example-chip" data-quick-search="AAPL">AAPL</button>
                     <button type="button" class="example-chip" data-quick-search="GOOGL">GOOGL</button>
@@ -371,7 +328,7 @@
             <div class="stock-header">
                 <div class="stock-header-left">
                     <div class="stock-name-row">
-                        <h2 id="company-name"></h2>
+                        <h1 id="company-name"></h1>
                         <span class="ticker-badge" id="ticker-badge"></span>
                     </div>
                     <div class="stock-meta" id="stock-meta"></div>
@@ -379,18 +336,50 @@
                 <div class="stock-header-right">
                     <div class="price-display" id="price-display"></div>
                     <div class="price-timestamp" id="price-timestamp"></div>
+                    <div class="price-timestamp hidden" id="fund-meta">
+                        <div id="fund-change"></div>
+                        <div id="fund-assets"></div>
+                        <small id="fund-source"></small>
+                    </div>
                     <p class="text-error" id="quote-error" role="alert"></p>
                     <button class="account-action hidden" id="search-retry-btn" type="button">再試行</button>
                     <small id="quote-stale" class="stale-notice text-muted"></small>
-                    <button class="btn-primary btn-sm" id="btn-detail-backtest" type="button">バックテスト</button>
-                    <div class="detail-investment-actions">
-                        <button class="account-action" id="btn-detail-alert" type="button">アラートを追加</button>
-                    </div>
                 </div>
             </div>
 
             <!-- チャート -->
-            <div class="card chart-card">
+            <div class="hidden" id="fund-panels">
+                <section class="card" aria-labelledby="fund-stats-title">
+                    <div class="card-header"><h3 id="fund-stats-title">投資信託の統計</h3></div>
+                    <div class="card-body fund-table-wrap" role="region" aria-labelledby="fund-stats-title" tabindex="0">
+                        <table class="fund-stats-table" aria-labelledby="fund-stats-title">
+                            <thead>
+                                <tr>
+                                    <th scope="col">期間</th>
+                                    <th scope="col">騰落率</th>
+                                    <th scope="col">リスク</th>
+                                    <th scope="col">リスク・リターン比</th>
+                                    <th scope="col">最高基準価額</th>
+                                    <th scope="col">最低基準価額</th>
+                                </tr>
+                            </thead>
+                            <tbody id="fund-stats-body"></tbody>
+                        </table>
+                    </div>
+                </section>
+                <section class="card" aria-labelledby="fund-chart-title">
+                    <div class="card-header"><h3 id="fund-chart-title">基準価額の推移</h3></div>
+                    <div class="card-body">
+                        <p class="text-muted" id="fund-chart-status" role="status"></p>
+                        <div class="chart-container-line hidden" id="fund-chart-container">
+                            <canvas id="fund-chart" role="img" aria-label="基準価額の推移（1万口あたり）" aria-describedby="fund-chart-summary"></canvas>
+                        </div>
+                        <p class="visually-hidden" id="fund-chart-summary"></p>
+                    </div>
+                </section>
+            </div>
+
+            <div class="card chart-card" id="stock-chart-card">
                 <div class="card-header">
                     <h3 id="price-chart-title">📊 株価チャート</h3>
                     <div class="period-selector" role="group" aria-label="表示期間">
@@ -444,7 +433,7 @@
                 </div>
             </div>
 
-            <section class="card chart-card" aria-labelledby="compare-title">
+            <section class="card chart-card" id="compare-card" aria-labelledby="compare-title">
                 <div class="card-header"><h3 id="compare-title">騰落率の比較</h3></div>
                 <div class="card-body">
                     <form id="compare-form" class="compare-form">
@@ -494,6 +483,19 @@
                     </div>
                 </div>
 
+                <section class="card card-wide hidden" id="peers-card" aria-labelledby="peers-heading">
+                    <div class="card-header"><h3 id="peers-heading">同業種比較</h3></div>
+                    <div class="card-body">
+                        <p id="peers-status" class="valuation-note text-muted" role="status"></p>
+                        <div id="peers-body"></div>
+                    </div>
+                </section>
+
+                <section class="card card-wide hidden" id="valuation-history-card" aria-labelledby="valuation-history-heading">
+                    <div class="card-header"><h3 id="valuation-history-heading">PER・PBRの推移</h3></div>
+                    <div class="card-body" id="valuation-history-body"></div>
+                </section>
+
                 <!-- ニュース -->
                 <div class="card card-wide" id="news-card">
                     <div class="card-header"><h3>📰 関連ニュース</h3></div>
@@ -509,9 +511,8 @@
     <div id="list-view" class="view active">
         <section class="list-header-section">
             <div class="list-header-row">
-                <h2>📋 銘柄ダッシュボード</h2>
+                <h1>📋 銘柄ダッシュボード</h1>
                 <div class="list-controls">
-                    <button class="account-action" id="watchlist-alerts" type="button" aria-haspopup="dialog">価格アラート</button>
                     <div class="list-add-form">
                         <label class="visually-hidden" for="list-search-input">ウォッチリスト内の銘柄を検索</label>
                         <input type="text" id="list-search-input" placeholder="ティッカー・会社名を検索" autocomplete="off">
@@ -522,7 +523,7 @@
                     </div>
                 </div>
             </div>
-            <p class="list-description" id="list-description">ログインすると、株数や現金を入力して評価額と構成比を確認できます。</p>
+            <p class="list-description" id="list-description">ログインすると、株数・口数や現金を入力して評価額と構成比を確認できます。</p>
             <p class="list-search-hint">検索はスペースですべての語、| でいずれかの語に一致します。</p>
             <div class="watchlist-manager hidden" id="watchlist-manager">
                 <label for="watchlist-select">ウォッチリスト</label>
@@ -538,13 +539,30 @@
         </section>
 
         <section class="watchlist-portfolio hidden" id="watchlist-portfolio" aria-label="保有資産の集計"></section>
+        <details class="portfolio-risk hidden" id="portfolio-risk">
+            <summary><h2>リスク分析</h2></summary>
+            <div class="portfolio-risk-body">
+                <div class="portfolio-risk-period" role="group" aria-label="リスク分析の期間">
+                    <button class="account-action" id="portfolio-risk-1y" type="button" aria-pressed="true">1年</button>
+                    <button class="account-action" id="portfolio-risk-3y" type="button" aria-pressed="false">3年</button>
+                </div>
+                <p id="portfolio-risk-status" class="text-muted" role="status"></p>
+                <div id="portfolio-risk-results"></div>
+                <section aria-labelledby="portfolio-history-heading">
+                    <h3 id="portfolio-history-heading">評価額の推移</h3>
+                    <div id="portfolio-history-content"></div>
+                </section>
+                <p class="portfolio-risk-note">過去の値動きに基づく参考値です。将来の結果を示すものではありません。</p>
+            </div>
+        </details>
+        <p class="text-muted hidden" id="watchlist-fund-source">データ: 三菱UFJアセットマネジメント 投信情報API</p>
 
         <!-- リストが空の場合 -->
         <section id="list-empty" class="list-empty">
             <div class="empty-content">
                 <div class="empty-icon">📊</div>
                 <h3>銘柄を追加しましょう</h3>
-                <p>「追加」から会社名やティッカーで銘柄を探すと、比較テーブルに追加できます。</p>
+                <p>「追加」から銘柄名やコードで検索し、株式や投資信託を登録できます。</p>
                 <div class="welcome-examples">
                     <button type="button" class="example-chip" data-quick-add="AAPL">AAPL</button>
                     <button type="button" class="example-chip" data-quick-add="GOOGL">GOOGL</button>
@@ -562,12 +580,13 @@
                     <thead>
                         <tr>
                             <th class="sortable" data-sort="symbol" aria-sort="ascending"><button type="button">ティッカー <span class="sort-arrow" aria-hidden="true"></span></button></th>
-                            <th class="sortable" data-sort="name"><button type="button">会社名 <span class="sort-arrow" aria-hidden="true"></span></button></th>
-                            <th class="sortable numeric" data-sort="price"><button type="button">株価 <span class="sort-arrow" aria-hidden="true"></span></button></th>
+                            <th class="sortable" data-sort="name"><button type="button">銘柄名 <span class="sort-arrow" aria-hidden="true"></span></button></th>
+                            <th class="sortable numeric" data-sort="price"><button type="button">株価・基準価額 <span class="sort-arrow" aria-hidden="true"></span></button></th>
                             <th class="sortable numeric" data-sort="market_cap"><button type="button">会社規模 <span class="sort-arrow" aria-hidden="true"></span></button></th>
+                            <th class="sortable numeric" data-sort="roe"><button type="button">ROE <span class="sort-arrow" aria-hidden="true"></span></button></th>
                             <th class="sortable numeric" data-sort="mix_index"><button type="button">ミックス指数 <span class="sort-arrow" aria-hidden="true"></span></button></th>
                             <th class="sortable numeric" data-sort="dividend_yield"><button type="button">配当利回り <span class="sort-arrow" aria-hidden="true"></span></button></th>
-                            <th class="sortable numeric" data-sort="shares"><button type="button">株数 <span class="sort-arrow" aria-hidden="true"></span></button></th>
+                            <th class="sortable numeric" data-sort="shares"><button type="button">株数・口数 <span class="sort-arrow" aria-hidden="true"></span></button></th>
                             <th class="sortable numeric" data-sort="value_jpy"><button type="button">評価額（円） <span class="sort-arrow" aria-hidden="true"></span></button></th>
                             <th class="sortable numeric" data-sort="weight_pct"><button type="button">比率 <span class="sort-arrow" aria-hidden="true"></span></button></th>
                             <th>操作</th>
@@ -581,27 +600,6 @@
             <label for="watchlist-cash-input">現金（円）</label>
             <input class="watchlist-amount" id="watchlist-cash-input" type="text" inputmode="numeric" autocomplete="off" aria-describedby="watchlist-cash-error">
             <p class="watchlist-field-error" id="watchlist-cash-error" role="alert"></p>
-        </div>
-    </div>
-
-    <div class="modal-overlay hidden" id="backtest-run-dialog">
-        <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="backtest-dialog-title" tabindex="-1">
-            <div class="modal-header">
-                <h3 id="backtest-dialog-title">バックテスト結果を保存</h3>
-                <button class="modal-close" id="backtest-dialog-close" type="button" aria-label="閉じる">✕</button>
-            </div>
-            <form class="modal-body" id="backtest-dialog-form">
-                <p id="backtest-dialog-message"></p>
-                <div id="backtest-dialog-fields">
-                    <label class="form-group">結果名<input id="backtest-dialog-name" maxlength="120"></label>
-                    <label class="form-group">メモ<textarea id="backtest-dialog-note" maxlength="2000"></textarea></label>
-                </div>
-                <p class="auth-error" id="backtest-dialog-error" role="alert"></p>
-                <div class="modal-actions">
-                    <button class="btn-secondary" id="backtest-dialog-cancel" type="button">キャンセル</button>
-                    <button class="btn-primary" id="backtest-dialog-submit" type="submit">保存</button>
-                </div>
-            </form>
         </div>
     </div>
 
@@ -620,172 +618,17 @@
         <p class="market-source">データ: Yahoo Finance（yfinance）。遅延や欠損があります。投資判断はご自身で。</p>
     </section>
 
-    <div id="backtest-view" class="view">
-        <section class="backtest-panel">
-            <h2>バックテスト</h2>
-            <div class="card card-body hidden" id="backtest-login">
-                <p>バックテストを実行するにはログインが必要です。</p>
-                <button class="btn-primary btn-sm" id="backtest-login-btn" type="button">ログイン</button>
-            </div>
-            <p class="auth-error hidden" id="backtest-error" role="alert"></p>
-            <p class="hidden" id="backtest-status" role="status"></p>
-            <form class="card card-body hidden" id="backtest-form">
-                <fieldset id="backtest-fields">
-                    <div class="backtest-form-grid">
-                        <label class="form-group">分析モード
-                            <select id="backtest-kind">
-                                <option value="single">単一銘柄</option><option value="portfolio">ポートフォリオ</option>
-                                <option value="walkforward">ウォークフォワード</option>
-                            </select>
-                        </label>
-                        <div class="form-group symbol-combobox" id="backtest-symbol-field">
-                            <label for="backtest-symbol">銘柄</label>
-                            <input id="backtest-symbol" placeholder="例: トヨタ、AAPL" autocomplete="off" required
-                                role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="backtest-symbol-options">
-                            <div class="symbol-options" id="backtest-symbol-options" role="listbox" aria-label="バックテストする銘柄の候補" hidden></div>
-                        </div>
-                        <label class="form-group">開始日<input id="backtest-start" type="date" required></label>
-                        <label class="form-group">終了日<input id="backtest-end" type="date" required></label>
-                        <label class="form-group">データ間隔
-                            <select id="backtest-interval"><option value="1d">日足</option><option value="1wk">週足</option><option value="1mo">月足</option></select>
-                        </label>
-                        <label class="form-group">戦略<select id="backtest-strategy" required></select></label>
-                        <label class="form-group">約定タイミング
-                            <select id="backtest-execution"><option value="next_open">翌バーの始値</option><option value="close">当バーの終値</option></select>
-                        </label>
-                        <label class="form-group">手数料率（0.001 = 0.1%）
-                            <input id="backtest-fee" type="number" min="0" max="0.1" step="any" value="0" required>
-                        </label>
-                        <label class="form-group">スリッページ（bps）
-                            <input id="backtest-slippage" type="number" min="0" max="1000" step="any" value="0" required>
-                        </label>
-                        <label class="form-group">初期資金
-                            <input id="backtest-capital" type="number" min="0" step="any" value="1000000" required>
-                        </label>
-                        <label class="form-group">EPS反映までの日数
-                            <input id="backtest-eps-lag" type="number" min="0" max="730" value="90" required>
-                        </label>
-                        <label class="form-group">年率無リスク金利（0.02 = 2%）
-                            <input id="backtest-risk-free" type="number" min="-0.5" max="1" step="any" value="0" required>
-                        </label>
-                        <label class="form-group" id="backtest-mode-field">実行モード
-                            <select id="backtest-mode"><option value="run">単一バックテスト</option><option value="grid">グリッド探索</option></select>
-                        </label>
-                    </div>
-                    <div class="backtest-form-grid hidden" id="backtest-portfolio-options">
-                        <label class="form-group">銘柄（2〜10件、カンマ区切り）
-                            <input id="backtest-portfolio-symbols" maxlength="220" placeholder="AAPL, MSFT">
-                        </label>
-                        <div class="form-group">
-                            <label for="backtest-watchlist-symbol">ウォッチリストの候補</label>
-                            <select id="backtest-watchlist-symbol"></select>
-                            <button class="btn-secondary btn-sm" id="backtest-add-symbol" type="button">候補を追加</button>
-                        </div>
-                        <label class="form-group">配分
-                            <select id="backtest-allocation"><option value="equal">全銘柄に均等</option><option value="equal_active">買いシグナル有効銘柄に均等</option></select>
-                        </label>
-                        <label class="form-group">リバランス間隔（バー数、空欄で無効）
-                            <input id="backtest-rebalance" type="number" min="1" step="1" placeholder="21">
-                        </label>
-                        <label class="form-group">リバランスの許容乖離率（%、0で常に調整）
-                            <input id="backtest-rebalance-threshold" type="number" min="0" step="any" value="5" required>
-                        </label>
-                    </div>
-                    <div class="backtest-form-grid hidden" id="backtest-walk-options">
-                        <label class="form-group">分割数<input id="backtest-fold-count" type="number" min="2" max="50" value="3" required></label>
-                        <label class="form-group">学習期間
-                            <select id="backtest-window"><option value="rolling">ローリング</option><option value="anchored">アンカー（拡大型）</option></select>
-                        </label>
-                    </div>
-                    <div class="backtest-form-grid" id="backtest-params"></div>
-                    <div class="hidden" id="backtest-grid-options">
-                        <p>候補値をカンマで区切って入力してください。空欄には上の設定値を使います。</p>
-                        <div class="backtest-form-grid" id="backtest-grid-params"></div>
-                        <label class="form-group">順位の基準<select id="backtest-rank-by"></select></label>
-                    </div>
-                    <button class="btn-primary btn-sm" id="backtest-submit" type="submit">バックテストを実行</button>
-                </fieldset>
-            </form>
-            <div class="hidden" id="backtest-result-actions">
-                <button class="btn-primary btn-sm" id="backtest-save" type="button">結果を保存</button>
-                <p id="backtest-saved-label" role="status"></p>
-            </div>
-            <section class="card card-body hidden" id="backtest-grid-result">
-                <h3>グリッド探索の結果</h3>
-                <div class="table-container" id="backtest-grid-table"></div>
-            </section>
-            <section class="hidden backtest-result" id="backtest-result">
-                <h3 id="backtest-result-title">バックテスト結果</h3>
-                <ul class="backtest-warnings hidden" id="backtest-warnings"></ul>
-                <div class="metrics-grid" id="backtest-metrics"></div>
-                <section class="card card-body hidden" id="backtest-advanced">
-                    <h4 id="backtest-advanced-title">詳細</h4>
-                    <p id="backtest-robustness"></p>
-                    <div class="table-container" id="backtest-advanced-table"></div>
-                </section>
-                <div class="chart-card">
-                    <h3>資産推移</h3>
-                    <div class="chart-container-line"><canvas id="backtest-chart" role="img" aria-label="バックテストの資産推移" aria-describedby="backtest-equity-summary"></canvas></div>
-                    <p class="visually-hidden" id="backtest-equity-summary"></p>
-                </div>
-                <div class="card card-body">
-                    <div class="card-header">
-                        <h3>取引履歴</h3>
-                        <button class="btn-primary btn-sm" id="backtest-csv" type="button">CSVをダウンロード</button>
-                    </div>
-                    <div class="table-container" id="backtest-trades"></div>
-                </div>
-            </section>
-            <details class="card card-body hidden" id="backtest-saved">
-                <summary>保存済みの結果</summary>
-                <div class="table-container" id="backtest-saved-table"></div>
-                <button class="btn-primary btn-sm" id="backtest-compare" type="button" disabled>選択した結果を比較（2〜5件）</button>
-                <section class="hidden" id="backtest-comparison">
-                    <h3>バックテスト結果の比較</h3>
-                    <div class="chart-container-line"><canvas id="backtest-compare-chart" role="img" aria-label="保存済みバックテストの資産推移の比較" aria-describedby="backtest-compare-summary"></canvas></div>
-                    <p id="backtest-compare-summary"></p>
-                    <div class="table-container" id="backtest-compare-table"></div>
-                </section>
-            </details>
-        </section>
-    </div>
-
-    <div class="modal-overlay hidden" id="alerts-list-overlay">
-        <div class="modal alerts-list" role="dialog" aria-modal="true" aria-labelledby="alerts-list-title" tabindex="-1">
-            <div class="modal-header">
-                <h3 id="alerts-list-title">価格アラート</h3>
-                <button class="modal-close" id="alerts-list-close" type="button" aria-label="閉じる">✕</button>
-            </div>
-            <div class="modal-body">
-                <div class="alert-actions">
-                    <button class="btn-primary btn-sm" id="alerts-list-add" type="button">アラートを追加</button>
-                    <button class="account-action" id="alert-notification-enable" type="button">ブラウザ通知を有効にする</button>
-                </div>
-                <p class="text-muted" id="alert-notification-status" role="status"></p>
-                <p class="text-muted" id="alerts-list-status" role="status"></p>
-                <p class="auth-error hidden" id="alerts-list-error" role="alert"></p>
-                <div class="table-container">
-                    <table class="data-table alerts-table" aria-labelledby="alerts-list-title">
-                        <thead><tr>
-                            <th scope="col">銘柄</th><th scope="col">条件</th><th scope="col">状態</th>
-                            <th scope="col">最終通知</th><th scope="col">操作</th>
-                        </tr></thead>
-                        <tbody id="alerts-list-rows"></tbody>
-                    </table>
-                </div>
-            </div>
-        </div>
-    </div>
-
     <!-- システム統計ビュー -->
     <div id="stats-view" class="view">
         <section class="stats-dashboard">
             <div class="stats-header">
-                <h2>📈 システム統計モニター</h2>
+                <h1>📈 システム統計モニター</h1>
                 <div class="stats-uptime">
                     稼働時間: <span id="dash-uptime">0s</span>
                 </div>
             </div>
+
+            <p>J-Quants <span id="dash-jquants-status" role="status">未設定</span></p>
 
             <!-- メトリクスカード -->
             <div class="metrics-grid">

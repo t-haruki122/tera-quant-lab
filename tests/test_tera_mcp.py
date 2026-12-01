@@ -20,9 +20,11 @@ TOKEN = "mock-private-token"
 FRESH_TOKEN = "mock-refreshed-private-token"
 ACCOUNT = Settings(username="alice", password=PASSWORD)
 TOOL_NAMES = {
-    "list_watchlists", "get_watchlist", "get_price_alerts", "get_stock", "get_financials",
-    "get_price_history", "get_news", "get_exchange_rate", "list_backtest_strategies", "run_backtest",
-    "list_saved_backtests", "get_saved_backtest", "search_symbols", "get_market_overview",
+    "list_watchlists", "get_watchlist", "get_stock", "get_financials",
+    "get_price_history", "get_news", "get_exchange_rate",
+    "search_symbols", "get_market_overview", "get_jp_financials",
+    "get_peer_comparison", "get_valuation_history",
+    "get_portfolio_risk", "get_portfolio_history",
 }
 
 
@@ -49,6 +51,56 @@ async def call(server, name, **arguments):
     return result.structured_content
 
 
+def test_portfolio_reads_are_allowlisted_and_bounded_for_stdio():
+    data_note = "1306.T：異常値を1件除外しました（株価データの不整合の可能性）。"
+
+    def risk_reply(request):
+        assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+        assert request.url.params["period"] == "3y"
+        return httpx.Response(200, json={
+            "metrics": {"volatility_pct": 12}, "stress": [{"label": "円高10%"}],
+            "holdings": [{
+                "symbol": "FUND-03317172", "data_source": "代替指標: 1306.T",
+                "excluded_price_points": 1, "data_notes": [data_note],
+            }] + [{"symbol": f"S{i}", "data_source": "実データ"} for i in range(34)],
+            "notes": ["観測値"] * 30,
+            "correlation": {"symbols": ["A", "B", "C"],
+                            "values": [[1, None, -0.8], [None, 1, 0.3], [-0.8, 0.3, 1]], "omitted_count": 20},
+        })
+
+    def history_reply(request):
+        assert request.url.params["days"] == "365"
+        return httpx.Response(200, json={"history": [{"total_value_jpy": index} for index in range(365)]})
+
+    async def scenario():
+        api, requests = mock_client({
+            ("GET", "/user/me"): {"id": 42},
+            ("GET", "/user/42/lists"): {"default_list_id": 7},
+            ("GET", "/user/42/lists/7/risk"): risk_reply,
+            ("GET", "/user/42/lists/7/history"): history_reply,
+        }, Settings(api_token=TOKEN))
+        async with api:
+            server = create_server(api)
+            risk = await call(server, "get_portfolio_risk", period="3y")
+            assert risk["metrics"]["volatility_pct"] == 12 and risk["stress"]
+            assert risk["holdings"][0]["excluded_price_points"] == 1
+            assert risk["holdings"][0]["data_notes"] == [data_note]
+            assert risk["top_correlations"] == [
+                {"symbols": ["A", "C"], "correlation": -0.8},
+                {"symbols": ["B", "C"], "correlation": 0.3},
+            ]
+            assert risk["holdings_omitted_count"] == risk["notes_omitted_count"] == 5
+            assert risk["correlation_omitted_count"] == 20
+            history = await call(server, "get_portfolio_history", list_id=7)
+            assert len(history["history"]) == 120 and history["point_count"] == 365
+            assert history["history"][0]["total_value_jpy"] == 0 and history["history"][-1]["total_value_jpy"] == 364
+            with pytest.raises(ToolError, match="許可"):
+                await api.get_user("/lists/7/cash")
+        assert requests[-2:] == [("GET", "/user/42/lists/7/risk"), ("GET", "/user/42/lists/7/history")]
+
+    asyncio.run(scenario())
+
+
 def test_stdio_api_token_takes_precedence_and_does_not_log_in(monkeypatch):
     monkeypatch.setenv("TQL_API_TOKEN", TOKEN)
     monkeypatch.setenv("TQL_USERNAME", "legacy-user")
@@ -66,15 +118,14 @@ def test_stdio_api_token_takes_precedence_and_does_not_log_in(monkeypatch):
         api, requests = mock_client({
             ("GET", "/user/me"): authenticated({"id": 42}),
             ("GET", "/user/42/lists"): authenticated({"lists": [], "default_list_id": None}),
-            ("GET", "/backtest/strategies"): authenticated({"strategies": []}),
         }, settings)
         async with api:
             server = create_server(api)
             assert await call(server, "list_watchlists") == {"lists": [], "default_list_id": None}
-            assert await call(server, "list_backtest_strategies") == {"strategies": []}
-            with pytest.raises(ToolError, match="許可されていない"):
-                await api.get("/user/42/export")
-        assert requests == [("GET", "/user/me"), ("GET", "/user/42/lists"), ("GET", "/backtest/strategies")]
+            for path in ("/user/42/export", "/user/42/alerts", "/backtest/strategies", "/backtest/runs"):
+                with pytest.raises(ToolError, match="許可されていない"):
+                    await api.get(path)
+        assert requests == [("GET", "/user/me"), ("GET", "/user/42/lists")]
 
     asyncio.run(scenario())
 
@@ -93,6 +144,59 @@ def test_symbol_search_is_public_and_allowlisted():
             with pytest.raises(ToolError):
                 await api.get("/symbols/refresh")
             assert requests == [("GET", "/symbols/search")]
+
+    asyncio.run(scenario())
+
+
+def test_fund_detail_is_allowlisted_for_stdio():
+    endpoint = ("GET", "/stock/FUND-0331418A/fund")
+    payload = {"association_code": "0331418A", "nav": 35610, "history": []}
+
+    async def scenario():
+        api, requests = mock_client({endpoint: payload}, Settings())
+        async with api:
+            server = create_server(api)
+            assert await call(server, "get_stock", symbol="fund-0331418a") == payload
+            with pytest.raises(ToolError, match="許可されていない"):
+                await api.get("/stock/AAPL/fund")
+        assert requests == [endpoint]
+
+    asyncio.run(scenario())
+
+
+def test_jquants_reads_are_allowlisted_for_stdio():
+    payload = {"symbol": "186A.T", "delay_note": "無料プランは12週間遅れです。", "summaries": []}
+    expected = [("GET", "/stock/186A.T/jq-financials"), ("GET", "/jquants/status")]
+
+    async def scenario():
+        api, requests = mock_client({expected[0]: payload, expected[1]: {"enabled": True}}, Settings())
+        async with api:
+            server = create_server(api)
+            assert await call(server, "get_jp_financials", symbol="186a.t") == payload
+            assert await api.get("/jquants/status") == {"enabled": True}
+            with pytest.raises(ToolError, match="許可されていない"):
+                await api.get("/jquants/sync")
+        assert requests == expected
+
+    asyncio.run(scenario())
+
+
+def test_valuation_tools_use_allowlisted_read_routes():
+    expected = [("GET", "/stock/7203.T/peers"), ("GET", "/stock/TM/valuation-history")]
+    peers = {"symbol": "7203.T", "metrics": [], "peers": []}
+    history = {"symbol": "TM", "points": [], "band": {}}
+
+    async def scenario():
+        api, requests = mock_client(dict(zip(expected, (peers, history), strict=True)), Settings())
+        async with api:
+            server = create_server(api)
+            assert await call(server, "get_peer_comparison", symbol="7203.t") == peers
+            assert await call(server, "get_valuation_history", symbol="tm") == history
+            with pytest.raises(ToolError):
+                await call(server, "get_peer_comparison", symbol="A/B")
+            with pytest.raises(ToolError, match="許可されていない"):
+                await api.get("/stock/TM/valuation-history/refresh")
+        assert requests == expected
 
     asyncio.run(scenario())
 
@@ -127,7 +231,6 @@ def test_lazy_login_reuses_token_and_default_watchlist():
         }], "cash_jpy": 62, "portfolio": {"cash_ratio_pct": 50, "total_value_jpy": 125},
     }
     lists = {"lists": [{"id": 7, "name": "既定"}], "default_list_id": 7}
-    alerts = {"alerts": [{"symbol": "HPQ", "kind": "above", "threshold": 50}]}
 
     def login(request):
         assert json.loads(request.content) == {"username": "alice", "password": PASSWORD}
@@ -141,29 +244,26 @@ def test_lazy_login_reuses_token_and_default_watchlist():
 
         return response
 
-    def strategies(request):
+    def market(request):
         assert "Authorization" not in request.headers
-        return httpx.Response(200, json={"strategies": []})
+        return httpx.Response(200, json={"groups": []})
 
     routes = {
-        ("GET", "/backtest/strategies"): strategies,
+        ("GET", "/market/overview"): market,
         ("POST", "/user/login"): login,
         ("GET", "/user/42/lists"): authenticated(lists),
         ("GET", "/user/42/lists/7/summary"): authenticated(watchlist),
-        ("GET", "/user/42/alerts"): authenticated(alerts),
     }
 
     async def scenario():
         api, requests = mock_client(routes)
         async with api:
             server = create_server(api)
-            assert await call(server, "list_backtest_strategies") == {"strategies": []}
-            assert requests == [("GET", "/backtest/strategies")]
+            assert await call(server, "get_market_overview") == {"groups": []}
+            assert requests == [("GET", "/market/overview")]
             assert await call(server, "list_watchlists") == lists
             assert await call(server, "get_watchlist") == watchlist
             assert await call(server, "get_watchlist", list_id=7) == watchlist
-            assert await call(server, "get_price_alerts") == alerts
-            assert await call(server, "list_backtest_strategies") == {"strategies": []}
             assert requests.count(("POST", "/user/login")) == 1
             assert requests.count(("GET", "/user/42/lists")) == 2
             assert requests.count(("GET", "/user/42/lists/7/summary")) == 2
@@ -209,13 +309,13 @@ def test_relogin_once_and_redact_http_errors(retry_status, caplog):
 
 def test_missing_credentials_and_no_default_list():
     async def scenario():
-        api, requests = mock_client({("GET", "/backtest/strategies"): {"strategies": []}}, Settings())
+        api, requests = mock_client({("GET", "/market/overview"): {"groups": []}}, Settings())
         async with api:
             server = create_server(api)
-            assert await call(server, "list_backtest_strategies") == {"strategies": []}
+            assert await call(server, "get_market_overview") == {"groups": []}
             with pytest.raises(ToolError, match="TQL_USERNAME と TQL_PASSWORD を設定してください"):
                 await call(server, "get_watchlist", list_id=7)
-        assert requests == [("GET", "/backtest/strategies")]
+        assert requests == [("GET", "/market/overview")]
 
         api, requests = mock_client({
             ("POST", "/user/login"): {"id": 42, "access_token": TOKEN},
@@ -325,48 +425,6 @@ def test_public_financials_news_and_exchange_rate():
     asyncio.run(scenario())
 
 
-def test_run_and_saved_backtest_compaction():
-    curve = [{"date": i, "equity": 10 + i, "benchmark_equity": 10} for i in range(203)]
-    trades = [{"date": i, "side": "buy"} for i in range(80)]
-    stats = {"metrics": {"return_pct": 4}, "benchmark_metrics": {"return_pct": 2}, "warnings": ["テスト警告"]}
-    result = {**stats, "equity_curve": curve, "trades": trades}
-    saved = {"id": 3, "kind": "single", "request": {"symbol": "HPQ"}}
-    args = {
-        "symbol": "HPQ", "strategy": "sma_cross", "params": {"fast": 5, "slow": 20},
-        "start_date": "2024-01-01", "end_date": "2025-01-01", "interval": "1wk", "execution": "close",
-        "fee_rate": 0.01, "slippage_bps": 20, "initial_capital": 30_000, "eps_lag_days": 45, "risk_free": 0.02,
-    }
-
-    def run(request):
-        assert request.headers["Authorization"] == f"Bearer {TOKEN}"
-        assert json.loads(request.content) == args
-        assert request.extensions["timeout"]["read"] == 120
-        return httpx.Response(200, json=result)
-
-    async def scenario():
-        api, requests = mock_client({
-            ("POST", "/user/login"): {"id": 42, "access_token": TOKEN},
-            ("POST", "/backtest/run"): run,
-            ("GET", "/backtest/runs"): {"runs": [saved]},
-            ("GET", "/backtest/runs/3"): {**saved, "result": result},
-            ("GET", "/backtest/runs/4"): {"id": 4, "kind": "grid", "result": {"equity_curve": curve, "results": [stats]}},
-        })
-        async with api:
-            server = create_server(api)
-            run_result = await call(server, "run_backtest", **args)
-            assert run_result["trade_count"] == 80 and run_result["trades"] == trades[-20:]
-            assert len(run_result["equity_curve"]) == 100
-            assert run_result["equity_curve"][0] == curve[0] and run_result["equity_curve"][-1] == curve[-1]
-            assert {key: run_result[key] for key in stats} == stats
-            assert await call(server, "list_saved_backtests") == {"runs": [saved]}
-            assert await call(server, "get_saved_backtest", run_id=3) == {**saved, "result": run_result}
-            grid = await call(server, "get_saved_backtest", run_id=4)
-            assert grid["result"] == {"equity_curve": run_result["equity_curve"], "results": [stats]}
-        assert requests.count(("POST", "/user/login")) == 1
-
-    asyncio.run(scenario())
-
-
 def test_http_error_mapping_and_redirects(caplog):
     def disconnected(request):
         raise httpx.ConnectError(f"内部通信例外 {PASSWORD}", request=request)
@@ -378,7 +436,7 @@ def test_http_error_mapping_and_redirects(caplog):
             ]}),
             ("GET", "/stock/HPQ/financials"): lambda _: httpx.Response(429, json={"detail": "要求が多すぎます"}, headers={"Retry-After": "45"}),
             ("GET", "/forex/USDJPY"): disconnected,
-            ("GET", "/backtest/strategies"): lambda _: httpx.Response(307, headers={"Location": "/user/42/default-list"}),
+            ("GET", "/market/overview"): lambda _: httpx.Response(307, headers={"Location": "/user/42/default-list"}),
         })
         async with api:
             server = create_server(api)
@@ -391,7 +449,7 @@ def test_http_error_mapping_and_redirects(caplog):
                 await call(server, "get_exchange_rate")
             assert "アプリに接続できません（TQL_BASE_URL=http://127.0.0.1:8000）。サーバーが起動しているか確認してください。" in str(exc.value)
             with pytest.raises(ToolError, match="HTTP 307"):
-                await call(server, "list_backtest_strategies")
+                await call(server, "get_market_overview")
             with pytest.raises(ToolError, match="許可されていない API"):
                 await api.get("/user/42/default-list")
 
@@ -406,15 +464,17 @@ def test_mcp_protocol_tool_metadata_and_call():
         api, requests = mock_client({("GET", "/forex/USDJPY"): payload}, Settings())
         async with api, Client(create_server(api), mode="legacy") as mcp:
             tools = await mcp.list_tools()
-            assert {tool.name for tool in tools.tools} == TOOL_NAMES
+            names = {tool.name for tool in tools.tools}
+            assert names.isdisjoint({
+                "get_price_alerts", "list_backtest_strategies", "run_backtest", "list_saved_backtests", "get_saved_backtest",
+            })
+            assert names == TOOL_NAMES
             assert len(tools.tools) == len(TOOL_NAMES)
             for tool in tools.tools:
                 assert tool.annotations is not None
                 assert tool.annotations.read_only_hint is True
                 assert tool.annotations.idempotent_hint is True
-                assert tool.annotations.open_world_hint is (tool.name not in {
-                    "list_watchlists", "get_price_alerts", "list_backtest_strategies", "list_saved_backtests", "get_saved_backtest",
-                })
+                assert tool.annotations.open_world_hint is (tool.name not in {"list_watchlists", "get_portfolio_history"})
             assert "読み取り専用" in (mcp.session.instructions or "")
             result = await mcp.call_tool("get_exchange_rate", {})
             assert not result.is_error and result.structured_content == payload

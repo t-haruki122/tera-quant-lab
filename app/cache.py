@@ -97,12 +97,20 @@ async def purge_cache(db, *, force=False):
 
 
 async def upsert_cache(db, model, values):
+    await upsert_cache_rows(db, model, [values])
+
+
+async def upsert_cache_rows(db, model, rows):
+    if not rows:
+        return
     await purge_cache(db)
-    values = dict(values)
-    values["symbol"] = values["symbol"].upper()
-    values["cached_at"] = to_db()
-    if "timestamp" in values:
-        values["timestamp"] = to_db(values["timestamp"])
-    stmt = insert(model).values(**values)
-    updates = {key: getattr(stmt.excluded, key) for key in values if key != "id"}
-    await db.execute(stmt.on_conflict_do_update(index_elements=CACHE_KEYS[model], set_=updates))
+    cached_at = to_db()
+    values = []
+    for row in rows:
+        normalized = {**row, "symbol": row["symbol"].upper(), "cached_at": cached_at}
+        if "timestamp" in normalized:
+            normalized["timestamp"] = to_db(normalized["timestamp"])
+        values.append(normalized)
+    stmt = insert(model.__table__)
+    updates = {key: getattr(stmt.excluded, key) for key in values[0] if key != "id"}
+    await db.execute(stmt.on_conflict_do_update(index_elements=CACHE_KEYS[model], set_=updates), values)

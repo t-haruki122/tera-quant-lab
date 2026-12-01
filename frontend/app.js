@@ -12,9 +12,6 @@ import { bindChartEvents, updatePeriodControls } from './js/chart.js';
 import { bindComparisonEvents } from './js/comparison.js';
 import { parseRoute, serializeRoute } from './js/router.js';
 import { bindFinancialChartEvents } from './js/financial-chart.js';
-import { bindBacktestEvents, openBacktest, refreshBacktestSession, updateBacktestSymbols } from './js/backtest.js';
-import { bindAlertDialogEvents, closeAlerts, showAlertCheckResult } from './js/alert-dialog.js';
-import { createAlertPolling } from './js/alerts.js';
 import { bindSymbolCombobox } from './js/symbol-combobox.js';
 import { createMarketView } from './js/market.js';
 
@@ -43,10 +40,6 @@ export class App {
         this.bindChartEvents = deps.bindChartEvents ?? bindChartEvents;
         this.bindComparisonEvents = deps.bindComparisonEvents ?? bindComparisonEvents;
         this.bindFinancialChartEvents = deps.bindFinancialChartEvents ?? bindFinancialChartEvents;
-        this.bindBacktestEvents = deps.bindBacktestEvents ?? bindBacktestEvents;
-        this.openBacktest = deps.openBacktest ?? openBacktest;
-        this.bindAlertDialogEvents = deps.bindAlertDialogEvents ?? bindAlertDialogEvents;
-        this.closeAlerts = deps.closeAlerts ?? closeAlerts;
 
         this.document = deps.documentRef ?? document;
         this.window = deps.windowRef ?? window;
@@ -55,10 +48,6 @@ export class App {
         this.setIntervalFn = deps.setIntervalFn ?? window.setInterval.bind(window);
         this.clearIntervalFn = deps.clearIntervalFn ?? window.clearInterval.bind(window);
         this.statsPollingMs = deps.statsPollingMs ?? 10_000;
-        this.alertPolling = deps.alertPolling ?? createAlertPolling({
-            getUser: () => this.state.currentUser, isHidden: () => this.document.hidden,
-            request: this.fetchAPI, onResult: showAlertCheckResult,
-        });
 
         this.currentView = 'list';
         this.route = null;
@@ -87,15 +76,15 @@ export class App {
     }
 
     renderRoute(route) {
-        const { view, symbol, period, run } = route;
-        if (this.route?.view === view && this.route.symbol === symbol && this.route.period === period && this.route.run === run) return;
+        const { view, symbol, period } = route;
+        if (this.route?.view === view && this.route.symbol === symbol && this.route.period === period) return;
         const changedView = this.route && this.route.view !== view;
         if (changedView && this.route.view === 'market') this.market.cancel();
         this.route = route;
         this.currentView = view;
         this.document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
         this.document.getElementById(`${this.currentView}-view`)?.classList.add('active');
-        for (const name of ['list', 'market', 'backtest']) {
+        for (const name of ['list', 'market']) {
             const button = this.document.getElementById(`btn-${name}-view`);
             button?.classList.toggle('active', view === name);
             if (view === name) button?.setAttribute('aria-current', 'page');
@@ -103,8 +92,6 @@ export class App {
         }
         if (changedView) this.document.getElementById('main-content')?.focus();
         this.syncStatsPolling();
-        if (changedView) this.closeAlerts();
-        if (this.currentView === 'backtest') this.openBacktest(symbol, { run });
         if (this.currentView === 'market') this.market.load();
         if (this.currentView === 'detail') {
             const periodChanged = period !== this.state.currentPeriod;
@@ -162,23 +149,12 @@ export class App {
         this.document.getElementById('btn-list-view')?.addEventListener('click', () => this.switchView('list'));
         this.document.getElementById('btn-market-view')?.addEventListener('click', () => this.switchView('market'));
         this.document.getElementById('market-refresh')?.addEventListener('click', () => this.market.load());
-        this.document.getElementById('btn-backtest-view')?.addEventListener('click', () => this.switchView('backtest'));
-        this.document.getElementById('btn-detail-backtest')?.addEventListener('click', () => this.switchView('backtest', this.state.currentSymbol));
         this.document.querySelectorAll('.period-btn[data-period]').forEach(button => {
             button.addEventListener('click', () => this.switchView('detail', this.state.currentSymbol, button.dataset.period));
         });
-        this.document.addEventListener('visibilitychange', () => {
-            this.syncStatsPolling();
-            this.alertPolling.sync();
-        });
+        this.document.addEventListener('visibilitychange', () => this.syncStatsPolling());
         this.document.addEventListener('accountchange', () => {
-            this.alertPolling.sync();
-            this.closeAlerts();
-            if (this.currentView === 'backtest' || !this.state.currentUser) refreshBacktestSession();
             if (this.currentView === 'detail' && this.route?.symbol) this.loadDetail(this.route.symbol);
-        });
-        this.document.addEventListener('watchlistchange', () => {
-            if (this.currentView === 'backtest') updateBacktestSymbols();
         });
         this.bindAuthEvents();
         this.bindListEvents();
@@ -186,8 +162,6 @@ export class App {
         this.bindChartEvents();
         this.bindComparisonEvents();
         this.bindFinancialChartEvents();
-        this.bindBacktestEvents();
-        this.bindAlertDialogEvents();
     }
 
     async restoreUserSession() {

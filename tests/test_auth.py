@@ -2,6 +2,7 @@ import hashlib
 import os
 import sqlite3
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -64,6 +65,57 @@ def test_short_registration_password(client):
     response = client.post("/user/register", json={"username": "short", "password": "1234567"})
     assert response.status_code == 400
     assert response.json()["detail"] == "パスワードは8文字以上にしてください"
+
+
+@pytest.mark.parametrize(("mode", "statuses", "availability"), [
+    ("first_user", [200, 403], [True, False, False]),
+    ("open", [200, 200], [True, True, True]),
+    ("closed", [403, 403], [False, False, False]),
+])
+def test_registration_policy(client, settings, mode, statuses, availability):
+    settings.registration_mode = mode
+
+    def check_status(enabled):
+        response = client.get("/user/registration-status")
+        assert response.status_code == 200
+        assert response.json() == {"enabled": enabled}
+        assert response.headers["Cache-Control"] == "no-store"
+
+    check_status(availability[0])
+    for username, expected, enabled in zip(("first", "second"), statuses, availability[1:], strict=True):
+        response = client.post("/user/register", json={"username": username, "password": "password123"})
+        assert response.status_code == expected
+        if expected == 403:
+            assert response.json() == {"detail": "新規登録は無効になっています"}
+        else:
+            assert response.headers["Cache-Control"] == "no-store"
+        check_status(enabled)
+
+
+def test_concurrent_first_registration(client, settings, monkeypatch):
+    assert settings.registration_mode == "first_user"
+    barrier = threading.Barrier(2, timeout=10)
+    original = user_service._hash_password
+
+    def hash_concurrently(password):
+        barrier.wait()
+        return original(password)
+
+    monkeypatch.setattr(user_service, "_hash_password", hash_concurrently)
+
+    def register(username):
+        return client.post("/user/register", json={"username": username, "password": "password123"})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(register, ["first", "second"]))
+    assert sorted(response.status_code for response in responses) == [200, 403]
+    assert client.get("/user/registration-status").json() == {"enabled": False}
+
+
+def test_duplicate_authorization_headers_are_rejected(client, users):
+    alice, bob = users
+    headers = [(name, value) for user in (alice, bob) for name, value in user["headers"].items()]
+    assert client.get("/user/me", headers=headers).status_code == 401
 
 
 def test_ownership_of_lists_items_tags_and_memos(client, users):

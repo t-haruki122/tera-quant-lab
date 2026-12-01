@@ -8,11 +8,13 @@ import re
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, exists, literal, select, update
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import require_authenticated_user
-from app.models.db_models import APIToken, BacktestRun, PriceAlert, StockMemo, User, UserList, UserListItem
+from app.config import RegistrationMode
+from app.models.db_models import APIToken, StockMemo, User, UserList, UserListItem
 from app.timeutil import to_db
 
 ph = PasswordHasher()
@@ -25,6 +27,10 @@ class DuplicateListName(ValueError):
 
 
 class ProtectedList(ValueError):
+    pass
+
+
+class RegistrationDisabled(Exception):
     pass
 
 
@@ -84,24 +90,29 @@ async def delete_account(user: User, db: AsyncSession) -> bool:
     return True
 
 
-async def delete_user_data(
-    user_id: int, db: AsyncSession, *, include_alerts: bool = True, include_backtests: bool = True,
-) -> None:
+async def logout_all(user: User, db: AsyncSession) -> bool:
+    if await invalidate_tokens(user, db) is None:
+        return False
+    await db.execute(delete(APIToken).where(APIToken.user_id == user.id))
+    await db.commit()
+    return True
+
+
+async def delete_user_data(user_id: int, db: AsyncSession) -> None:
     # SQLite connections use the default foreign_keys=OFF.
     lists = select(UserList.id).where(UserList.user_id == user_id)
     await db.execute(delete(UserListItem).where(UserListItem.list_id.in_(lists)))
     await db.execute(delete(UserList).where(UserList.user_id == user_id))
     await db.execute(delete(StockMemo).where(StockMemo.user_id == user_id))
-    if include_alerts:
-        await db.execute(delete(PriceAlert).where(PriceAlert.user_id == user_id))
-    if include_backtests:
-        await db.execute(delete(BacktestRun).where(BacktestRun.user_id == user_id))
 
 
-async def lock_user_data(user_id: int, db: AsyncSession) -> None:
+async def lock_user_data(user_id: int, db: AsyncSession, *, token_version: int | None = None) -> None:
     # Acquire SQLite's write lock before checking limits or reading merge state.
+    statement = update(User).where(User.id == user_id)
+    if token_version is not None:
+        statement = statement.where(User.token_version == token_version)
     owner = await db.scalar(
-        update(User).where(User.id == user_id).values(token_version=User.token_version)
+        statement.values(token_version=User.token_version)
         .returning(User.id)
         .execution_options(synchronize_session=False)
     )
@@ -111,34 +122,39 @@ async def lock_user_data(user_id: int, db: AsyncSession) -> None:
 
 # ========== ユーザー ==========
 
-async def register_user(username: str, password: str, db: AsyncSession) -> User:
-    """ユーザー登録"""
-    # 重複チェック
-    result = await db.execute(select(User).where(User.username == username))
-    existing = result.scalar_one_or_none()
-    if existing:
+async def registration_enabled(mode: RegistrationMode, db: AsyncSession) -> bool:
+    if mode == "first_user":
+        return not await db.scalar(select(exists().select_from(User)))
+    return mode == "open"
+
+
+async def register_user(username: str, password: str, mode: RegistrationMode, db: AsyncSession) -> User:
+    if mode == "closed":
+        raise RegistrationDisabled
+    password_hash = await asyncio.to_thread(_hash_password, password)
+    now = to_db()
+    statement = insert(User)
+    if mode == "first_user":
+        # SQLite serializes writers. Check for an empty table in the INSERT itself.
+        values = select(literal(username), literal(password_hash), literal(now)).where(~exists().select_from(User))
+        statement = statement.from_select(["username", "password_hash", "created_at"], values)
+    else:
+        statement = statement.values(username=username, password_hash=password_hash, created_at=now)
+    user = await db.scalar(
+        statement.on_conflict_do_nothing(index_elements=[User.username]).returning(User)
+    )
+    if user is None:
+        if mode == "first_user":
+            raise RegistrationDisabled
         raise ValueError("このユーザー名は既に使用されています")
 
-    user = User(
-        username=username,
-        password_hash=await asyncio.to_thread(_hash_password, password),
-        created_at=to_db(),
-    )
-    db.add(user)
-    await db.flush()  # IDを取得するためflush
-
-    # デフォルトリストを自動作成
-    now = to_db()
-    default_list = UserList(
+    db.add(UserList(
         user_id=user.id,
         name=DEFAULT_LIST_NAME,
         created_at=now,
         updated_at=now,
-    )
-    db.add(default_list)
-
+    ))
     await db.commit()
-    await db.refresh(user)
     return user
 
 
@@ -371,12 +387,7 @@ async def remove_list_item(
     """リストからアイテムを削除"""
     symbol = symbol.upper()
     await lock_user_data(user_id, db)
-    # リスト所有権チェック
-    result = await db.execute(
-        select(UserList).where(UserList.id == list_id, UserList.user_id == user_id)
-    )
-    if not result.scalar_one_or_none():
-        raise ValueError("リストが見つかりません")
+    user_list = await require_list(user_id, list_id, db)
 
     result = await db.execute(
         select(UserListItem).where(
@@ -388,6 +399,8 @@ async def remove_list_item(
         raise ValueError(f"{symbol} はリストに存在しません")
 
     await db.delete(item)
+    if item.shares is not None:
+        user_list.updated_at = to_db()
     await db.commit()
 
 

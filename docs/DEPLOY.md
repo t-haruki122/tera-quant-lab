@@ -1,6 +1,16 @@
 # デプロイ手順
 
-Proxmox VE の Debian / Ubuntu LXC に配置する例です。環境変数は `.env` の値より優先されます。`python -m app` は常に Uvicorn を1ワーカーで起動します。レート制限、同時取得の共有、統計、バックテストのジョブ枠がプロセス単位で管理されるため、1インスタンスで運用してください。
+Proxmox VE の Debian / Ubuntu LXC に配置する例です。環境変数は `.env` の値より優先されます。`python -m app` は常に Uvicorn を1ワーカーで起動します。レート制限、同時取得の共有、統計がプロセス単位で管理されるため、1インスタンスで運用してください。
+
+## 新規登録の設定
+
+| `REGISTRATION_MODE` | 新規登録できる条件 |
+| --- | --- |
+| `first_user`（既定） | ユーザーテーブルが空の間だけ |
+| `open` | 常に登録を受け付ける |
+| `closed` | 常に登録を無効にする |
+
+ユーザー登録済みの環境では、アップデート後に `REGISTRATION_MODE=open` を指定すると新規登録を再開できます。初回セットアップでは、接続元を管理端末に制限してから最初のアカウントを作成してください。最後のアカウントを削除すると、`first_user` では再び登録を受け付けます。
 
 ## HTTP MCP の設定
 
@@ -27,6 +37,33 @@ Proxmox VE の Debian / Ubuntu LXC に配置する例です。環境変数は `.
 ```bash
 uv run python scripts/update_symbol_directory.py
 ```
+
+## J-Quants の設定
+
+1. J-Quants の無料プランに登録します。
+2. ダッシュボードで API キーを発行します。
+3. `.env` に `JQUANTS_API_KEY=発行したキー` を設定し、アプリを再起動します。
+
+キーはサーバーの `.env` または環境変数で管理します。無料プランは個人投資家の個人利用向けです。商用・機関利用は対象外です。提供データを共有する場合は契約条件を確認してください。
+
+| 環境変数 | 既定値 | 説明 |
+| --- | --- | --- |
+| `JQUANTS_API_KEY` | 空欄 | 空欄なら J-Quants 機能は無効 |
+| `JQUANTS_ENABLED` | `true` | `false` でキー設定済みでも無効化 |
+| `JQUANTS_REQUESTS_PER_MINUTE` | `5` | 1以上。再試行と追加ページを含む60秒間の上限。無料プランでは `5` 以下を使用 |
+| `JQUANTS_BASE_URL` | `https://api.jquants.com/v2` | API V2 の接続先。テスト用に上書き可能 |
+| `JQUANTS_HISTORY_YEARS` | `2` | 初回の同期対象年数（1〜20）。契約による取得範囲が優先 |
+| `JQUANTS_DELAY_WEEKS` | `12` | 同期対象の終了日を当日から遡る週数（0〜52）。無料プランでは `12` を使用 |
+
+日本時間で日付を判定します。無料プランの取得対象はおおむね12週間前までの2年分です。初回は平日の開示を古い順に取得し、毎分5リクエストでは約2時間かかります。追加ページや再試行があれば所要時間は延びます。起動直後からアプリを利用でき、再起動時は保存済みの開示日の次から再開します。初回同期後は日ごとに取得可能になった開示日を取得します。銘柄マスターは1日1回更新します。同期状況はシステム統計または `GET /jquants/status` で確認できます。日足株価には引き続き yfinance を使用します。
+
+```bash
+uv run --frozen python scripts/sync_jquants.py --status
+uv run --frozen python scripts/sync_jquants.py
+uv run --frozen python scripts/sync_jquants.py --dates-from 2026-08-31 --dates-to 2026-09-04
+```
+
+CLI は同じ `DATABASE_URL` を使用します。同期中に CLI を実行すると先行処理が優先されます。日付を指定すると対象の平日を再取得でき、同じ開示番号の保存済みデータは上書きされます。通常の同期開始位置は維持します。取得したデータはマイグレーション `0011` で追加される3テーブルに保存されます。
 
 ## LXC にインストールする
 
@@ -84,6 +121,12 @@ sudo sqlite3 /var/lib/tera-quant-lab/stock_data.db \
   ".backup '/var/backups/tera-quant-lab/stock_data-$(date +%F-%H%M%S).db'"
 ```
 
+### ポートフォリオの評価額記録
+
+`PORTFOLIO_SNAPSHOTS_ENABLED` の既定値は `true` です。通常のウォッチリスト概要取得時に、その日の評価額を記録します。毎日18:30 JST 以降には、保有銘柄があるリストを最大2件ずつバックグラウンドで処理します。18:30以降に起動した場合は当日分を確認し、起動処理と並行して記録します。同じ JST 日付は最後の評価額で上書きされます。
+
+`PORTFOLIO_SNAPSHOTS_ENABLED=false` にすると、新規の記録と日次処理を停止します。記録済みの履歴とリスク指標は引き続き閲覧できます。Alembic `0014` が作成する `portfolio_snapshots` は SQLite のバックアップに含まれます。アカウントの JSON バックアップ v5 から評価額履歴を復元することはできません。JSON を置換モードで取り込むと、置き換え対象リストと一緒に以前の評価額履歴が削除されます。
+
 ### yfinance のキャッシュ
 
 `YFINANCE_CACHE_DIR` が空欄なら yfinance の既定の場所にタイムゾーン、Cookie、ISIN のキャッシュを保存します。指定した場合は起動時にディレクトリを作成します。systemd の例では `CacheDirectory` が書き込み可能な `/var/cache/tera-quant-lab` を用意します。Docker の例では永続ボリューム内の `/data/yfinance-cache` を使用します。
@@ -117,11 +160,13 @@ Compose の例では `.env` は任意で、`APP_ENV` が未指定なら `product
 
 ## 本番チェックリスト
 
-- `APP_ENV=production` と32文字以上のランダムな `SECRET_KEY` を設定します。既定のキーまたは短いキーを使うと起動に失敗します。
+- `APP_ENV=production` と32文字以上のランダムな `SECRET_KEY` を設定します。`HOST` が `127.0.0.1`、`::1`、`localhost` 以外の場合も、`APP_ENV` にかかわらず同じ要件が適用されます。既定のキーまたは32文字未満のキーで起動するとエラーになります。ループバックでの開発起動では警告が出ます。
+- `HOST=0.0.0.0` は LAN を含む全インターフェースで待ち受けます。tailnet 用には Tailscale のアクセス制御で接続元を制限し、ホスト側のファイアウォールでも不要な LAN 側のアクセスを遮断します。リバースプロキシ経由ならアプリをループバックで待ち受け、プロキシで HTTPS を提供できます。
+- LAN や tailnet で運用するときは `HOST` を設定し、`python -m app` で起動してください。この起動方法では、秘密鍵の検査と実際の待ち受けに同じ `HOST` 設定を使います。
 - 同一オリジンで使う場合は `CORS_ORIGINS` を空欄にします。別オリジンのフロントエンドが必要な場合は実際のオリジンを列挙します。
 - `TRUSTED_PROXIES` には管理下のプロキシだけを指定します。プロキシを使わない場合は空欄にします。
 - `HSTS_ENABLED=true` は HTTPS でのアクセスを確認してから設定します。LAN 内で HTTP を使う場合は既定の `false` を維持します。
 - `CONTENT_SECURITY_POLICY` が空欄なら同梱 UI 向けの既定ポリシーを使います。スクリプトは同一オリジンと jsDelivr、フォントは Google Fonts を許可します。追加のリソースが必要な場合は1行のポリシー全体を設定します。タグ色は JavaScript の CSSOM で設定します。ニュースは記事へのリンクを表示します。
 - 既定の CSP は `/docs`、`/redoc`、Swagger の OAuth2 リダイレクトの HTML に限り、ドキュメント用のインラインスクリプトやスタイルを許可します。`CONTENT_SECURITY_POLICY` を指定するとこれらのページも含めて上書きされます。
 - 本番環境で API ドキュメントの公開が不要な場合は `DOCS_ENABLED=false` にします。`/docs`、`/redoc`、Swagger の OAuth2 リダイレクト、`/openapi.json` が無効になります。
-- データ取得と Web バックテストのレート制限は乱用防止用です。既定はユーザーまたは接続元 IP ごとに60秒あたり600リクエストで、利用量の割り当てには使いません。
+- データ取得のレート制限は乱用防止用です。既定はユーザーまたは接続元 IP ごとに60秒あたり600リクエストで、利用量の割り当てには使いません。

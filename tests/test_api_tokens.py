@@ -13,9 +13,6 @@ from app.auth import AUTH_REQUIRED
 from app.services import api_token_service, finance_service, news_service, stock_service
 from app.timeutil import to_db, utc_iso
 
-RUN = {"symbol": "AAPL", "start_date": "2024-01-01", "end_date": "2024-01-12",
-       "strategy": "momentum", "params": {"period": 1}}
-
 
 def token_path(user):
     return f"/user/{user['id']}/api-tokens"
@@ -26,7 +23,9 @@ def bearer(token):
 
 
 def create_token(client, user, name="Claude Code", expiry=None):
-    response = client.post(token_path(user), headers=user["headers"], json={"name": name, "expires_in_days": expiry})
+    response = client.post(token_path(user), headers=user["headers"], json={
+        "name": name, "expires_in_days": expiry, "current_password": "password123",
+    })
     assert response.status_code == 201, response.text
     assert response.headers["Cache-Control"] == "no-store"
     return response.json()
@@ -35,7 +34,8 @@ def create_token(client, user, name="Claude Code", expiry=None):
 def test_token_lifecycle_and_backup_exclusion(client, users, settings):
     alice, bob = users
     path = token_path(alice)
-    for body in ({"name": "  "}, {"name": "名" * 51}, {"name": "valid", "expires_in_days": 31}):
+    for fields in ({"name": "  "}, {"name": "名" * 51}, {"name": "valid", "expires_in_days": 31}):
+        body = {**fields, "current_password": "password123"}
         assert client.post(path, headers=alice["headers"], json=body).status_code == 422
     created = create_token(client, alice, "  Claude <Code>  ", 90)
     token = created.pop("token")
@@ -78,8 +78,9 @@ def test_expiry_throttle_limit_and_account_deletion(client, users, settings, mon
 
     async def create_concurrently():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://testserver") as http:
-            return await asyncio.gather(*(http.post(path, headers=alice["headers"], json={"name": str(index)})
-                                          for index in range(2)))
+            return await asyncio.gather(*(http.post(path, headers=alice["headers"], json={
+                "name": str(index), "current_password": "password123",
+            }) for index in range(2)))
 
     results = client.portal.call(create_concurrently)
     assert sorted(response.status_code for response in results) == [201, 409]
@@ -108,7 +109,7 @@ def test_expiry_throttle_limit_and_account_deletion(client, users, settings, mon
 
 
 def test_token_route_scope(client, users, monkeypatch):
-    alice, bob = users
+    alice, _ = users
     token = create_token(client, alice)
     headers = bearer(token["token"])
     owner = f"/user/{alice['id']}"
@@ -125,41 +126,108 @@ def test_token_route_scope(client, users, monkeypatch):
     monkeypatch.setattr(finance_service, "get_financial_history", AsyncMock(return_value={"symbol": "AAPL", "history": []}))
     monkeypatch.setattr(news_service, "get_news", AsyncMock(return_value={"symbol": "AAPL", "news": []}))
     monkeypatch.setattr("app.routers.symbols.directory.search", AsyncMock(return_value=[]))
-    for path in (f"{owner}/lists", f"{watchlist}/summary", f"{owner}/alerts", "/user/me", "/backtest/strategies",
-                 "/backtest/runs", "/stock/AAPL", "/stock/AAPL/history", "/stock/AAPL/profile", "/stock/AAPL/indicators",
+    for path in (f"{owner}/lists", f"{watchlist}/summary", "/user/me",
+                 "/stock/AAPL", "/stock/AAPL/history", "/stock/AAPL/profile", "/stock/AAPL/indicators",
                  "/stock/AAPL/financials", "/stock/AAPL/financials/history", "/stock/AAPL/news", "/forex/USDJPY",
                  "/symbols/search?q=AAPL"):
         response = client.get(path, headers=headers)
         assert response.status_code == 200, (path, response.text)
-    result = client.post("/backtest/run", headers=headers, json=RUN)
-    assert result.status_code == 200 and result.json()["metrics"]["symbol"] == "AAPL"
-    assert client.get("/backtest/runs", headers=headers).json() == {"runs": []}
-    saved_run = {"kind": "single", "request": RUN, "result": result.json()}
-    saved = client.post("/backtest/runs", headers=alice["headers"], json=saved_run)
-    assert saved.status_code == 201, saved.text
-    run_path = f"/backtest/runs/{saved.json()['id']}"
-    assert client.get(run_path, headers=headers).status_code == 200
-    assert client.get(run_path, headers=bearer(create_token(client, bob)["token"])).status_code == 404
-
     for method, path, body in (
         ("POST", f"{owner}/password", {"current_password": "password123", "new_password": "updated123"}),
         ("POST", f"{owner}/logout-all", None), ("DELETE", owner, {"current_password": "password123"}),
         ("PUT", watchlist, {"name": "changed"}), ("PUT", f"{watchlist}/cash", {"cash_jpy": 1}),
         ("POST", f"{watchlist}/items", {"symbol": "AAPL"}),
         ("PUT", f"{watchlist}/items/AAPL/shares", {"shares": 1}),
-        ("POST", f"{owner}/alerts", {"symbol": "AAPL", "kind": "above", "threshold": 100}),
-        ("PUT", f"{owner}/alerts/1", {"symbol": "AAPL", "kind": "above", "threshold": 100}),
-        ("DELETE", f"{owner}/alerts/1", None), ("POST", f"{owner}/alerts/check", None),
         ("GET", f"{owner}/export", None), ("POST", f"{owner}/import", None),
         ("GET", f"{owner}/default-list", None), ("GET", watchlist, None), ("GET", f"{watchlist}/export.csv", None),
         ("GET", f"{owner}/memo/AAPL", None), ("PUT", f"{owner}/memo/AAPL", {"memo": "test"}),
-        ("POST", "/backtest/runs", saved_run), ("PATCH", run_path, {"name": "changed"}), ("DELETE", run_path, None),
-        ("POST", "/backtest/grid", {**RUN, "grid": {"period": [1, 2]}}),
-        ("POST", "/backtest/portfolio", {**RUN, "symbols": ["AAPL"]}),
-        ("POST", "/backtest/walkforward", {**RUN, "grid": {"period": [1, 2]}, "folds": 2}),
         ("GET", token_path(alice), None), ("POST", token_path(alice), {"name": "denied"}),
         ("DELETE", f"{token_path(alice)}/{token['id']}", None),
         ("GET", "/stock/AAPL/snapshot", None), ("GET", "/stock/AAPL/dividends/history", None),
     ):
         response = client.request(method, path, headers=headers, json=body)
         assert response.status_code == 401 and response.json() == {"detail": AUTH_REQUIRED}, (method, path, response.text)
+
+
+def test_token_creation_requires_current_password_and_shares_login_limit(client, users, settings):
+    alice, _ = users
+    path = token_path(alice)
+    settings.rate_limit_enabled = True
+    settings.rate_limit_login_failures = 2
+    assert client.post(path, headers=alice["headers"], json={"name": "missing"}).status_code == 422
+    secret = "sensitive-invalid-input"
+    invalid = client.post(path, headers=alice["headers"], json={"name": "invalid", "current_password": [secret]})
+    assert invalid.status_code == 422 and secret not in invalid.text
+    wrong = client.post(path, headers=alice["headers"], json={"name": "wrong", "current_password": "incorrect"})
+    assert wrong.status_code == 403 and wrong.json() == {"detail": "現在のパスワードが正しくありません"}
+    assert client.post("/user/login", json={"username": "alice", "password": "incorrect"}).status_code == 401
+    throttled = client.post(path, headers=alice["headers"], json={"name": "valid", "current_password": "password123"})
+    assert throttled.status_code == 429 and throttled.headers["Retry-After"]
+    assert client.get(path, headers=alice["headers"]).json() == []
+
+
+def test_logout_all_revokes_tokens_but_password_change_keeps_them(client, users):
+    alice, bob = users
+    alice_token = bearer(create_token(client, alice)["token"])
+    bob_token = bearer(create_token(client, bob)["token"])
+    owner = f"/user/{alice['id']}"
+    changed = client.post(f"{owner}/password", headers=alice["headers"], json={
+        "current_password": "password123", "new_password": "replacement-password",
+    })
+    assert changed.status_code == 200
+    current_session = bearer(changed.json()["access_token"])
+    rpc = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    mcp_headers = {**alice_token, "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25"}
+    assert client.get("/user/me", headers=alice_token).status_code == 200
+    assert client.post("/mcp", headers=mcp_headers, json=rpc).status_code == 200
+    assert client.get(token_path(alice), headers=current_session).json()
+    assert client.post(f"{owner}/logout-all", headers=current_session).status_code == 204
+    assert client.get("/user/me", headers=current_session).status_code == 401
+    assert client.get("/user/me", headers=alice_token).status_code == 401
+    assert client.post("/mcp", headers=mcp_headers, json=rpc).status_code == 401
+    assert client.get("/user/me", headers=bob_token).status_code == 200
+
+
+def test_inflight_token_creation_cannot_survive_logout_all(client, users, monkeypatch):
+    alice, _ = users
+
+    async def race():
+        started = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def verify(*args):
+            started.set()
+            await resume.wait()
+            return True
+
+        monkeypatch.setattr("app.services.user_service.verify_current_password", verify)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://testserver") as http:
+            async with asyncio.TaskGroup() as group:
+                create = group.create_task(http.post(token_path(alice), headers=alice["headers"], json={
+                    "name": "racing", "current_password": "password123",
+                }))
+                await asyncio.wait_for(started.wait(), timeout=5)
+                logout = await http.post(f"/user/{alice['id']}/logout-all", headers=alice["headers"])
+                assert logout.status_code == 204
+                resume.set()
+            assert create.result().status_code == 401
+
+    client.portal.call(race)
+
+
+def test_removed_routes_return_404(client, users):
+    alice, _ = users
+    owner = f"/user/{alice['id']}"
+    token = create_token(client, alice)["token"]
+    for headers in ({}, alice["headers"], bearer(token)):
+        for method, path in (
+            ("GET", "/backtest/strategies"),
+            ("POST", "/backtest/run"), ("POST", "/backtest/grid"),
+            ("POST", "/backtest/portfolio"), ("POST", "/backtest/walkforward"),
+            ("GET", "/backtest/runs"), ("POST", "/backtest/runs"),
+            ("GET", "/backtest/runs/1"), ("PATCH", "/backtest/runs/1"), ("DELETE", "/backtest/runs/1"),
+            ("GET", f"{owner}/alerts"), ("POST", f"{owner}/alerts"),
+            ("PUT", f"{owner}/alerts/1"), ("DELETE", f"{owner}/alerts/1"), ("POST", f"{owner}/alerts/check"),
+        ):
+            response = client.request(method, path, headers=headers)
+            assert response.status_code == 404, (method, path, response.text)

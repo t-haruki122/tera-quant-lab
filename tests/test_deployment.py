@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+import yaml
 import yfinance
 from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
@@ -165,11 +166,23 @@ def test_chart_sri():
     assert 'crossorigin="anonymous"' in tag[0]
 
 
+def test_dependabot_config():
+    path = main.FRONTEND_DIR.parent / ".github" / "dependabot.yml"
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert config["version"] == 2
+    updates = config["updates"]
+    assert len(updates) == 2 and {entry["package-ecosystem"] for entry in updates} == {"uv", "github-actions"}
+    for entry in updates:
+        assert entry["directory"] == "/"
+        assert entry["schedule"]["interval"] == "weekly"
+        assert 1 <= entry["open-pull-requests-limit"] <= 3
+
+
 def test_health_healthy_and_degraded(client, settings, monkeypatch):
     healthy = client.get("/health")
     assert healthy.status_code == 200
     assert healthy.json() == {"status": "ok", "version": settings.app_version,
-                              "uptime_seconds": healthy.json()["uptime_seconds"], "database": "ok", "migration": "0010"}
+                              "uptime_seconds": healthy.json()["uptime_seconds"], "database": "ok", "migration": "0014"}
     assert isinstance(healthy.json()["uptime_seconds"], int) and healthy.json()["uptime_seconds"] >= 0
     monkeypatch.setattr(database, "check_health", AsyncMock(side_effect=TimeoutError("database details")))
     degraded = client.get("/health")
@@ -200,24 +213,33 @@ def test_yfinance_cache_directory_at_startup(configured, async_db, settings, tmp
             assert not path.exists()
 
 
-@pytest.mark.parametrize("secret_key", [DEV_SECRET_KEY, "short-key"])
-@pytest.mark.parametrize("app_env", ["production", "development"])
-def test_secret_key_startup_guard(app_env, secret_key, settings, async_db, monkeypatch, caplog):
+@pytest.mark.parametrize(("app_env", "host", "secret_key", "error"), [
+    ("production", "127.0.0.1", DEV_SECRET_KEY, "APP_ENV=production"),
+    ("production", "127.0.0.1", "short-key", "APP_ENV=production"),
+    ("development", "0.0.0.0", DEV_SECRET_KEY, r"HOST=0\.0\.0\.0（ループバック以外）"),
+    ("development", "0.0.0.0", "short-key", r"HOST=0\.0\.0\.0（ループバック以外）"),
+    ("development", "0.0.0.0", "test-only-strong-secret-1234567890", None),
+    ("development", "127.0.0.1", "short-key", None),
+    ("development", "::1", DEV_SECRET_KEY, None),
+    ("development", "localhost", DEV_SECRET_KEY, None),
+])
+def test_secret_key_startup_guard(app_env, host, secret_key, error, settings, async_db, monkeypatch, caplog):
     monkeypatch.setattr(main, "settings", settings)
     settings.app_env = app_env
+    settings.host = host
     settings.secret_key = secret_key
 
     async def start():
         async with main.lifespan(main.app):
-            assert await database.check_health() == "0010"
+            assert await database.check_health() == "0014"
 
-    if app_env == "production":
-        with pytest.raises(RuntimeError, match=r"APP_ENV=production: SECRET_KEY .*32文字"):
+    if error:
+        with pytest.raises(RuntimeError, match=rf"{error}: SECRET_KEY .*32文字"):
             asyncio.run(start())
         assert not Path(async_db[0].url.database).exists()
     else:
         asyncio.run(start())
-        assert "SECRET_KEY に既定値以外の32文字以上" in caplog.text
+        assert ("SECRET_KEY に既定値以外の32文字以上" in caplog.text) is settings.has_weak_secret()
 
 
 def test_production_wildcard_cors_warning(settings, async_db, monkeypatch, caplog):
@@ -227,7 +249,7 @@ def test_production_wildcard_cors_warning(settings, async_db, monkeypatch, caplo
 
     async def start():
         async with main.lifespan(main.app):
-            assert await database.check_health() == "0010"
+            assert await database.check_health() == "0014"
 
     asyncio.run(start())
     assert 'CORS_ORIGINS に "*"' in caplog.text
@@ -246,13 +268,26 @@ def test_db_directory_created_at_startup(tmp_path, monkeypatch, absolute):
     async def start():
         try:
             await database.init_db()
-            assert await database.check_health() == "0010"
+            assert await database.check_health() == "0014"
         finally:
             await engine.dispose()
 
     asyncio.run(start())
     assert db_path.is_file()
     assert make_url("sqlite+aiosqlite:////var/lib/tera-quant-lab/stock_data.db").database == "/var/lib/tera-quant-lab/stock_data.db"
+
+
+def test_dotenv_with_retired_settings_still_loads(tmp_path, monkeypatch):
+    monkeypatch.delenv("PORT", raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "PORT=8767\nBACKTEST_TIMEOUT_SECONDS=retired\nALERT_COOLDOWN_MINUTES=retired\n",
+        encoding="utf-8",
+    )
+    settings = Settings(_env_file=env_file)
+    assert settings.port == 8767
+    assert "backtest_timeout_seconds" not in settings.model_dump()
+    assert "alert_cooldown_minutes" not in settings.model_dump()
 
 
 def test_trusted_proxies_from_env_and_uvicorn_config(monkeypatch):
