@@ -2,10 +2,9 @@
 
 from datetime import date, datetime, timedelta
 from math import sqrt
-from weakref import WeakKeyDictionary
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.cache import (
     FOREX_TTL_SECONDS,
@@ -23,15 +22,10 @@ from app.models.db_models import StockPrice
 from app.services import forex_service
 from app.singleflight import coalesce, fetch
 from app.stats import stats
-from app.timeutil import to_db, utc_iso, utcnow
+from app.timeutil import utc_iso, utcnow
 from app.validation import shift_years
 
 _client = YFinanceClient()
-# A bar cannot represent a holiday or an unfinished trading day. Remember the
-# furthest end date fetched for each symbol in the same database cache.
-_history_coverage: WeakKeyDictionary[AsyncEngine | AsyncConnection, dict[str, tuple[date, datetime]]] = (
-    WeakKeyDictionary()
-)
 
 
 def _calculate_sma(closes: list[float], period: int) -> list[float | None]:
@@ -252,15 +246,11 @@ async def refresh_quote(symbol: str, db: AsyncSession) -> dict:
     return data
 
 
-def _covers_history(
-    rows: list[StockPrice], start: str | None, end: date | None,
-    coverage: tuple[date, datetime] | None, cutoff: datetime,
-) -> bool:
-    if not rows or (start and (rows[0].timestamp - datetime.fromisoformat(start)).days > 7):
-        return False
-    return (
-        end is None or rows[-1].timestamp.date() >= end
-        or (coverage is not None and coverage[0] >= end and coverage[1] >= cutoff)
+def _has_cached_history(rows: list[StockPrice], start: str | None, min_cached_bars: int) -> bool:
+    return bool(rows) and (
+        (min_cached_bars > 0 and len(rows) >= min_cached_bars)
+        or start is None
+        or (rows[0].timestamp - datetime.fromisoformat(start)).days <= 7
     )
 
 
@@ -286,7 +276,6 @@ async def get_history(
     end_date: str | None = None,
     interval: str = "1d",
     *,
-    warmup_days: int = 0,
     include_technicals: bool = True,
     min_cached_bars: int = 0,
 ) -> dict:
@@ -299,25 +288,21 @@ async def get_history(
 
     # 指標計算用に取得期間を過去へ拡張する
     fetch_start_date = start_date
-    return_start_date = start_date
-    if start_date and (include_technicals or warmup_days):
+    if start_date and include_technicals:
         start_dt_req = datetime.strptime(start_date, "%Y-%m-%d")
         # Requested bar frequency determines the SMA_200 warmup, even though
         # weekly/monthly prices are fetched and cached as daily bars.
         # Bound the extension to 18 years; actual provider coverage can be shorter.
         lookback_days = {"1d": 365, "1wk": 365 * 5, "1mo": 366 * 18}.get(requested_interval, 365 * 3)
         available_days = (start_dt_req - min(start_dt_req, datetime(1900, 1, 1))).days
-        fetch_start_dt = start_dt_req - timedelta(days=min(available_days, max(warmup_days, lookback_days)))
+        fetch_start_dt = start_dt_req - timedelta(days=min(available_days, lookback_days))
         fetch_start_date = fetch_start_dt.date().isoformat()
-        return_start_date = (start_dt_req - timedelta(days=min(available_days, warmup_days))).date().isoformat()
 
     records: list[dict] = []
     metadata = {}
     window = CacheWindow(get_settings().cache_ttl_history)
     end_day = min(date.fromisoformat(end_date), utcnow().date()) if end_date and source_interval == "1d" else None
     fetch_end_date = end_day.isoformat() if end_day is not None else end_date
-    bind = db.bind
-    coverage = _history_coverage.setdefault(bind, {}) if bind is not None else {}
     cached_records: list[StockPrice] = []
 
     if source_interval == "1d":
@@ -341,9 +326,7 @@ async def get_history(
 
         cached_records = list((await db.scalars(stmt)).all())
         fresh = [row for row in cached_records if row.cached_at >= window.fresh_since]
-        if (min_cached_bars and len(fresh) >= min_cached_bars) or _covers_history(
-            fresh, fetch_start_date, end_day if warmup_days else None, coverage.get(symbol), window.fresh_since,
-        ):
+        if _has_cached_history(fresh, fetch_start_date, min_cached_bars):
             stats.log_cache_hit()
             records = _history_rows(fresh)
 
@@ -352,12 +335,8 @@ async def get_history(
         try:
             records = await fetch(_client.get_history, symbol, fetch_start_date, fetch_end_date, source_interval)
         except PROVIDER_FAILURES as error:
-            # Chart indicators may have less warmup in an older cache. Backtests still require their full coverage.
-            covered = (min_cached_bars and len(cached_records) >= min_cached_bars) or _covers_history(
-                cached_records, fetch_start_date if warmup_days else return_start_date,
-                end_day if warmup_days else None, coverage.get(symbol), window.usable_since,
-            )
-            if not allows_stale(error) or not covered:
+            # An older cache can cover the requested dates with fewer bars for warming up indicators.
+            if not allows_stale(error) or not _has_cached_history(cached_records, start_date, min_cached_bars):
                 raise
             cached_at = min(row.cached_at for row in cached_records)
             if cached_at >= window.fresh_since:
@@ -378,11 +357,6 @@ async def get_history(
                         "volume": row.get("volume"),
                     })
                 await db.commit()
-                if end_day is not None and records:
-                    # Re-read after commit so a concurrent shorter fetch cannot replace a fresh watermark.
-                    covered_end, covered_at = coverage.get(symbol, (date.min, datetime.min))
-                    if end_day >= covered_end or covered_at < window.fresh_since:
-                        coverage[symbol] = (end_day, to_db())
 
     # 1wk/1moは日次データから再集計する
     if requested_interval in {"1wk", "1mo"}:
@@ -407,8 +381,8 @@ async def get_history(
                 record[key] = round(value, 4) if value is not None else None
 
     # 要求されたオリジナル期間でフィルタリング
-    if return_start_date:
-        records = [r for r in records if r["date"] >= return_start_date]
+    if start_date:
+        records = [r for r in records if r["date"] >= start_date]
     if end_date:
         records = [r for r in records if r["date"] <= end_date]
 

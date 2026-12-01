@@ -23,8 +23,6 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = Field(default=1440, gt=0)
     user_import_max_bytes: int = Field(default=33_554_432, gt=0)
     watchlist_summary_concurrency: int = Field(default=8, gt=0)
-    price_alert_max_per_user: int = Field(default=100, gt=0)
-    alert_cooldown_minutes: int = Field(default=60, gt=0)
 
     # Same-origin frontend needs no CORS. Cookies are never enabled.
     cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=list)
@@ -68,12 +66,6 @@ class Settings(BaseSettings):
     yfinance_cache_dir: str = ""
     stats_flush_seconds: float = Field(default=60, gt=0, allow_inf_nan=False)
 
-    backtest_max_span_years: int = Field(default=20, ge=1, le=9999)
-    backtest_grid_max_combos: int = Field(default=100, ge=1, le=500)
-    backtest_timeout_seconds: float = Field(default=30, gt=0, allow_inf_nan=False)
-    backtest_max_concurrent_per_user: int = Field(default=1, gt=0)
-    backtest_max_saved_runs: int = Field(default=50, gt=0)
-
     # Cache TTL (seconds)
     cache_ttl_current_price: int = 60        # 1分
     cache_ttl_history: int = 86400           # 1日
@@ -114,7 +106,8 @@ class Settings(BaseSettings):
     app_version: str = "1.0.0"
     app_env: Literal["development", "production"] = "development"
 
-    model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
+    # Existing deployments may have keys that are no longer supported.
+    model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
 
     @field_validator("jquants_api_key", mode="before")
     @classmethod

@@ -61,24 +61,6 @@ class SymbolDirectoryEntry(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime)
 
 
-class BacktestRun(Base):
-    __tablename__ = "backtest_runs"
-    __table_args__ = (
-        CheckConstraint("kind IN ('single', 'grid', 'portfolio', 'walkforward')", name="ck_backtest_run_kind"),
-        {"sqlite_autoincrement": True},
-    )
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    name: Mapped[str] = mapped_column(String(120))
-    kind: Mapped[str] = mapped_column(String(12))
-    request: Mapped[dict] = mapped_column(JSON)
-    summary: Mapped[dict] = mapped_column(JSON)
-    result: Mapped[dict] = mapped_column(JSON)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=to_db)
-    note: Mapped[str | None] = mapped_column(Text)
-
-
 class ApiStatsDaily(Base):
     __tablename__ = "api_stats_daily"
 
@@ -274,29 +256,6 @@ class StockMemo(SymbolMixin, Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=to_db, onupdate=to_db, nullable=False
     )
-
-
-class PriceAlert(SymbolMixin, Base):
-    __tablename__ = "price_alerts"
-    __table_args__ = (
-        CheckConstraint("kind IN ('above', 'below', 'change_pct')", name="ck_price_alert_kind"),
-        CheckConstraint("threshold > 0", name="ck_price_alert_threshold"),
-        CheckConstraint("trigger_count >= 0", name="ck_price_alert_trigger_count"),
-        {"sqlite_autoincrement": True},
-    )
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    symbol: Mapped[str] = mapped_column(String(20))
-    kind: Mapped[str] = mapped_column(String(10))
-    threshold: Mapped[float] = mapped_column(Float)
-    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
-    note: Mapped[str | None] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=to_db)
-    last_triggered_at: Mapped[datetime | None] = mapped_column(DateTime)
-    last_triggered_market_date: Mapped[UTCDate | None] = mapped_column(Date)
-    trigger_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
-    armed: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
 
 
 class JQIssue(Base):

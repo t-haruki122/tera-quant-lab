@@ -16,10 +16,6 @@ import { clearValuationCharts, loadPeers, MIX_INDEX_HELP, renderValuationHistory
 let displayedQuote = null;
 let detailRequestId = 0;
 
-export function getDetailQuote() {
-    return displayedQuote;
-}
-
 // ===== Search =====
 export function quickSearch(symbol) {
     document.getElementById('search-input').value = symbol;
@@ -70,7 +66,7 @@ export async function loadStock(symbol) {
     for (const card of ['profile-card', 'financials-card', 'indicators-card', 'peers-card', 'valuation-history-card']) {
         byId(card).classList.toggle('hidden', nonCompany);
     }
-    for (const id of ['news-card', 'stock-chart-card', 'compare-card', 'btn-detail-alert', 'btn-detail-backtest']) {
+    for (const id of ['news-card', 'stock-chart-card', 'compare-card']) {
         byId(id).classList.toggle('hidden', fund);
     }
     byId('fund-meta').classList.add('hidden');

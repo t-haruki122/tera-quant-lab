@@ -12,7 +12,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import require_authenticated_user
-from app.models.db_models import APIToken, BacktestRun, PriceAlert, StockMemo, User, UserList, UserListItem
+from app.models.db_models import APIToken, StockMemo, User, UserList, UserListItem
 from app.timeutil import to_db
 
 ph = PasswordHasher()
@@ -84,18 +84,12 @@ async def delete_account(user: User, db: AsyncSession) -> bool:
     return True
 
 
-async def delete_user_data(
-    user_id: int, db: AsyncSession, *, include_alerts: bool = True, include_backtests: bool = True,
-) -> None:
+async def delete_user_data(user_id: int, db: AsyncSession) -> None:
     # SQLite connections use the default foreign_keys=OFF.
     lists = select(UserList.id).where(UserList.user_id == user_id)
     await db.execute(delete(UserListItem).where(UserListItem.list_id.in_(lists)))
     await db.execute(delete(UserList).where(UserList.user_id == user_id))
     await db.execute(delete(StockMemo).where(StockMemo.user_id == user_id))
-    if include_alerts:
-        await db.execute(delete(PriceAlert).where(PriceAlert.user_id == user_id))
-    if include_backtests:
-        await db.execute(delete(BacktestRun).where(BacktestRun.user_id == user_id))
 
 
 async def lock_user_data(user_id: int, db: AsyncSession) -> None:

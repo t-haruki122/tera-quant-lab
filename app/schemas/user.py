@@ -2,12 +2,10 @@
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt
 
-from app.schemas.backtest import RunKind, RunName, RunNote
-from app.schemas.investments import AlertKind, Note, Threshold
 from app.schemas.stock import StockSnapshot
 from app.validation import Symbol
 
@@ -218,31 +216,9 @@ class BackupHolding(BackupModel):
     shares: Annotated[float, Field(gt=0, allow_inf_nan=False)]
     avg_cost: Annotated[float, Field(ge=0, allow_inf_nan=False)]
     acquired_on: date | None
-    note: Note | None
+    note: Annotated[str, Field(max_length=2000)] | None
     created_at: datetime
     updated_at: datetime
-
-
-class BackupAlert(BackupModel):
-    symbol: Symbol
-    kind: AlertKind
-    threshold: Threshold
-    enabled: bool
-    note: Note | None
-    created_at: datetime
-    last_triggered_at: datetime | None
-    last_triggered_market_date: date | None = None
-    trigger_count: int = Field(ge=0, le=2**63 - 1)
-    armed: bool
-
-
-class BackupBacktestRun(BackupModel):
-    name: RunName
-    kind: RunKind
-    request: dict[str, Any]
-    result: dict[str, Any]
-    created_at: datetime
-    note: RunNote | None
 
 
 class UserBackupData(BackupModel):
@@ -251,12 +227,13 @@ class UserBackupData(BackupModel):
     username: str
     lists: list[BackupList]
     memos: list[BackupMemo]
-    alerts: list[BackupAlert] = Field(default_factory=list)
-    backtest_runs: list[BackupBacktestRun] = Field(default_factory=list)
 
 
 class UserBackup(UserBackupData):
     holdings: list[BackupHolding] = Field(default_factory=list)
+    # Legacy sections are parsed only to count their entries.
+    alerts: list[object] = Field(default_factory=list)
+    backtest_runs: list[object] = Field(default_factory=list)
 
 
 class ImportCounts(BaseModel):
@@ -265,8 +242,6 @@ class ImportCounts(BaseModel):
     tags: int = 0
     memos: int = 0
     holdings: int = 0
-    alerts: int = 0
-    backtest_runs: int = 0
 
 
 class SkippedEntry(BaseModel):
@@ -276,4 +251,5 @@ class SkippedEntry(BaseModel):
 
 class ImportResult(BaseModel):
     imported: ImportCounts
+    ignored: dict[str, int] = Field(default_factory=dict)
     skipped: list[SkippedEntry]

@@ -1,13 +1,15 @@
 from datetime import UTC, datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import Mock
 from urllib.parse import quote
 
 import pytest
 
+from app import database
 from app.clients import yfinance_client
+from app.exceptions import SymbolNotFoundError
 from app.services import stock_service
 from app.timeutil import to_db, utc_iso, utcnow
-from scripts.backtest_cli import APIClient
 
 
 @pytest.mark.parametrize("symbol", ["^N225", "BRK.B", "7203.T"])
@@ -34,21 +36,6 @@ def test_encoded_stock_and_user_paths_and_timestamp_format(client, users, monkey
     assert client.delete(f"{items}/{encoded}", headers=user["headers"]).status_code == 200
 
 
-@pytest.mark.parametrize("symbol", ["^N225", "BRK.B", "7203.T", "A/B?#"])
-def test_cli_quotes_every_symbol_path(monkeypatch, symbol):
-    client = APIClient("http://fake")
-    request = Mock(return_value={})
-    monkeypatch.setattr(client, "_request", request)
-    client.get_history(symbol, "2024-01-01", "2024-02-01", "1d")
-    client.get_financials(symbol)
-    client.get_financial_history(symbol)
-    assert [call.args[1] for call in request.call_args_list] == [
-        f"/stock/{quote(symbol, safe='')}/history",
-        f"/stock/{quote(symbol, safe='')}/financials",
-        f"/stock/{quote(symbol, safe='')}/financials/history",
-    ]
-
-
 def test_utc_helpers_and_client_timestamp_compatibility(monkeypatch):
     value = datetime(2026, 1, 2, 12, 4, 5, 123456, tzinfo=timezone(timedelta(hours=9)))
     expected = datetime(2026, 1, 2, 3, 4, 5, 123456)
@@ -62,3 +49,33 @@ def test_utc_helpers_and_client_timestamp_compatibility(monkeypatch):
     monkeypatch.setattr(yfinance_client.yf, "Ticker", lambda symbol: ticker)
     assert yfinance_client.YFinanceClient().get_current_price("aapl")["timestamp"] == utc_iso(value)
     assert yfinance_client.YFinanceClient().get_exchange_rate("usdjpy=x")["timestamp"] == utc_iso(value)
+
+
+def test_quote_client_returns_utc_market_time_and_exchange_session_date(monkeypatch):
+    clock = datetime(2026, 11, 26, 23, 30, tzinfo=UTC)
+    info = {"regularMarketPrice": 120, "regularMarketTime": int(clock.timestamp()), "exchangeTimezoneName": "Pacific/Auckland"}
+    monkeypatch.setattr(yfinance_client.yf, "Ticker", lambda _: SimpleNamespace(info=info))
+    client = yfinance_client.YFinanceClient()
+    result = client.get_current_price("nzx.nz")
+    assert result["market_time"] == "2026-11-26T23:30:00Z"
+    assert result["market_date"] == "2026-11-27"
+    del info["regularMarketTime"]
+    assert "market_time" not in client.get_current_price("nzx.nz")
+    info.clear()
+    with pytest.raises(SymbolNotFoundError, match="銘柄が見つかりません"):
+        client.get_current_price("ZZZZNOTREAL")
+
+
+def test_quote_cache_keeps_market_time_and_session_date(client, monkeypatch):
+    quote_data = {"symbol": "AAPL", "price": 120, "currency": "JPY", "timestamp": utc_iso(),
+                  "market_time": "2026-11-26T23:30:00Z", "market_date": "2026-11-27"}
+    provider = Mock(return_value=quote_data)
+    monkeypatch.setattr(stock_service._client, "get_current_price", provider)
+
+    async def read_quote():
+        async with database.AsyncSessionLocal() as db:
+            return await stock_service.get_current_price("AAPL", db)
+
+    assert client.portal.call(read_quote) == quote_data
+    assert client.portal.call(read_quote) == quote_data
+    provider.assert_called_once_with("AAPL")

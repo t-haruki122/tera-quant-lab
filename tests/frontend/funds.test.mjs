@@ -73,7 +73,7 @@ test('fund detail loads only the fund endpoint, escapes stats and charts accumul
     assert.equal(byId('fund-source').textContent, source);
     assert.equal(byId('fund-panels').classList.contains('hidden'), false);
     for (const id of ['stock-chart-card', 'compare-card', 'profile-card', 'financials-card', 'indicators-card',
-        'peers-card', 'valuation-history-card', 'news-card', 'btn-detail-alert', 'btn-detail-backtest']) {
+        'peers-card', 'valuation-history-card', 'news-card']) {
         assert.equal(byId(id).classList.contains('hidden'), true, id);
     }
     const stats = byId('fund-stats-body').innerHTML;

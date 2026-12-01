@@ -171,14 +171,12 @@ async def import_account(
             for error in e.errors(include_input=False)
         ]
         raise HTTPException(422, errors) from e
-    if backup.version not in (1, 2, 3, user_backup_service.BACKUP_VERSION):
+    if backup.version not in (1, 2, 3, 4, user_backup_service.BACKUP_VERSION):
         raise HTTPException(422, "対応していないバックアップのバージョンです")
-    expected = {"alerts"} if backup.version >= 2 else set()
-    if backup.version in (2, 3):
-        expected.add("holdings")
-    if backup.version >= 3:
-        expected.add("backtest_runs")
-    if backup.model_fields_set & {"holdings", "alerts", "backtest_runs"} != expected:
+    has_legacy_holdings = "holdings" in backup.model_fields_set
+    has_removed_sections = bool(backup.model_fields_set & {"alerts", "backtest_runs"})
+    if (has_legacy_holdings != (backup.version in (2, 3))
+            or (backup.version == user_backup_service.BACKUP_VERSION and has_removed_sections)):
         raise HTTPException(422, "バックアップの形式が正しくありません")
     return await user_backup_service.import_backup(user.id, backup, mode, db)
 

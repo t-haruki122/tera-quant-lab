@@ -3,7 +3,7 @@
 import asyncio
 import re
 from datetime import timedelta
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 from urllib.parse import quote
 
 from mcp.server.mcpserver import MCPServer
@@ -25,7 +25,7 @@ stale と cached_at を確認し、数値を引用するときは銘柄と日付
 投資信託は FUND-<協会コード> を使ってください。get_stock で基準価額（1万口あたり）を取得できます。
 保有株数・口数（shares）・現金・資産クラス別の構成比は get_watchlist で取得できます。取得原価・損益は設計上記録しません。集計の除外銘柄も確認してください。
 分析、論点整理、リスクの指摘を行い、売買の最終判断は利用者が行う前提で答えてください。
-読み取り専用です。書き込み操作はできません。バックテストの実行結果は保存されません。
+読み取り専用です。書き込み操作はできません。
 """
 
 LOCAL_READ = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)
@@ -64,16 +64,6 @@ def _price_summary(bars: list[JSONObject]) -> JSONObject:
     }
 
 
-def _compact_backtest(result: JSONObject) -> JSONObject:
-    compact = dict(result)
-    if isinstance(curve := result.get("equity_curve"), list):
-        compact["equity_curve"] = _sample(curve, 100)
-    if isinstance(trades := result.get("trades"), list):
-        compact["trade_count"] = len(trades)
-        compact["trades"] = trades[-20:]
-    return compact
-
-
 def create_server(client: ToolClient) -> MCPServer[None]:
     server: MCPServer[None] = MCPServer("tera-quant-lab", instructions=INSTRUCTIONS, log_level="WARNING")
 
@@ -90,11 +80,6 @@ def create_server(client: ToolClient) -> MCPServer[None]:
             if list_id is None:
                 raise ToolError("既定のウォッチリストがありません。")
         return await client.get_user(f"/lists/{list_id}/summary")
-
-    @server.tool(annotations=LOCAL_READ)
-    async def get_price_alerts() -> dict[str, Any]:
-        """設定済みの価格アラートと履歴情報を取得します。"""
-        return await client.get_user("/alerts")
 
     @server.tool(annotations=MARKET_READ)
     async def search_symbols(
@@ -200,46 +185,5 @@ def create_server(client: ToolClient) -> MCPServer[None]:
         if not re.fullmatch(r"[A-Z]{6}(?:=X)?", pair):
             raise ToolError("為替ペアは USDJPY または USDJPY=X のように英字6文字で指定してください")
         return await client.get(f"/forex/{quote(pair, safe='')}")
-
-    @server.tool(annotations=LOCAL_READ)
-    async def list_backtest_strategies() -> dict[str, Any]:
-        """バックテストで利用できる戦略、パラメーター、評価指標を取得します。"""
-        return await client.get("/backtest/strategies")
-
-    @server.tool(annotations=MARKET_READ)
-    async def run_backtest(
-        symbol: str,
-        start_date: str,
-        end_date: str,
-        strategy: str = "sma_cross",
-        params: JSONObject | None = None,
-        interval: HistoryInterval = "1d",
-        execution: Literal["next_open", "close"] = "next_open",
-        fee_rate: Annotated[float, Field(ge=0, le=0.1)] = 0,
-        slippage_bps: Annotated[float, Field(ge=0, le=1000)] = 0,
-        initial_capital: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 1_000_000,
-        eps_lag_days: Annotated[int, Field(ge=0, le=730)] = 90,
-        risk_free: Annotated[float, Field(ge=-0.5, le=1)] = 0,
-    ) -> dict[str, Any]:
-        """指定した銘柄と戦略でバックテストを計算します。日付は YYYY-MM-DD 形式で、実行結果は保存されません。"""
-        result = await client.run_backtest({
-            "symbol": _symbol(symbol), "start_date": start_date, "end_date": end_date,
-            "strategy": strategy, "params": params if params is not None else {}, "interval": interval,
-            "execution": execution, "fee_rate": fee_rate, "slippage_bps": slippage_bps,
-            "initial_capital": initial_capital, "eps_lag_days": eps_lag_days, "risk_free": risk_free,
-        })
-        return _compact_backtest(result)
-
-    @server.tool(annotations=LOCAL_READ)
-    async def list_saved_backtests() -> dict[str, Any]:
-        """ログイン中の利用者が保存したバックテストの一覧と成績の概要を取得します。"""
-        return await client.get_saved_run()
-
-    @server.tool(annotations=LOCAL_READ)
-    async def get_saved_backtest(run_id: SQLiteID) -> dict[str, Any]:
-        """保存したバックテストの詳細を取得します。資産曲線は最大100点、約定履歴は保存分の末尾20件までです。"""
-        data = await client.get_saved_run(f"/{run_id}")
-        data["result"] = _compact_backtest(data["result"])
-        return data
 
     return server

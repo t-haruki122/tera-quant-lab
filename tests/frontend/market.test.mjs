@@ -137,7 +137,7 @@ test('market nav and manual update use named native buttons with the current-pag
         documentRef: doc, windowRef: { location },
         market: { load: () => calls.push('load'), cancel: () => calls.push('cancel') },
         bindAuthEvents: noop, bindListEvents: noop, bindDetailEvents: noop, bindChartEvents: noop,
-        bindComparisonEvents: noop, bindFinancialChartEvents: noop, bindBacktestEvents: noop, bindAlertDialogEvents: noop,
+        bindComparisonEvents: noop, bindFinancialChartEvents: noop,
     });
     const html = readFileSync('frontend/index.html', 'utf8');
     assertAccessibleControls(html);

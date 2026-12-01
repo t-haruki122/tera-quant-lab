@@ -15,27 +15,11 @@ export function normalizeLookupSymbol(value) {
     return /^[0-9][A-Z0-9]{7}$/.test(code) ? `FUND-${code}` : normalizeSymbol(value);
 }
 
-function runId(value) {
-    const text = String(value ?? '');
-    const id = Number(text);
-    return /^[1-9][0-9]*$/.test(text) && Number.isSafeInteger(id) ? id : null;
-}
-
 export function parseRoute(hash) {
     const [path, query = ''] = hash.split(/\?(.*)/s, 2);
     const params = new URLSearchParams(query);
     if (path === '#/stats' && !query) return { view: 'stats' };
     if (path === '#/market' && !query) return { view: 'market' };
-    if (path === '#/backtest') {
-        if (params.has('run')) {
-            const run = runId(params.get('run'));
-            return run ? { view: 'backtest', run } : { view: 'list' };
-        }
-        const raw = params.get('symbol');
-        const symbol = normalizeSymbol(raw);
-        if (raw === null) return { view: 'backtest' };
-        if (symbol) return { view: 'backtest', symbol };
-    }
     const match = /^#\/stock\/([^/]+)$/.exec(path);
     if (match) {
         try {
@@ -50,15 +34,10 @@ export function parseRoute(hash) {
     return { view: 'list' };
 }
 
-export function serializeRoute({ view, symbol, period, run }) {
+export function serializeRoute({ view, symbol, period }) {
     symbol = normalizeSymbol(symbol);
     if (view === 'stats') return '#/stats';
     if (view === 'market') return '#/market';
-    if (view === 'backtest') {
-        const id = runId(run);
-        if (id) return `#/backtest?run=${id}`;
-        return symbol ? `#/backtest?symbol=${encodeURIComponent(symbol)}` : '#/backtest';
-    }
     if (view === 'detail' && symbol) {
         const code = Object.keys(periods).find(key => periods[key] === period);
         const query = code && period !== DEFAULT_PERIOD ? `?period=${code}` : '';

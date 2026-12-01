@@ -1725,8 +1725,6 @@ footer {
     font-size: 0.8rem;
 }
 
-.backtest-panel,
-.backtest-result,
 .watchlist-portfolio {
     display: grid;
     gap: var(--space-md);
@@ -1788,8 +1786,7 @@ footer {
 }
 
 .watchlist-risk,
-.watchlist-cash,
-.alert-actions {
+.watchlist-cash {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -1830,74 +1827,6 @@ ul.watchlist-exclusion { padding-inline-start: 1.5rem; }
     .metrics-grid.watchlist-totals { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 
-.alerts-list.modal {
-    width: min(52rem, 100%);
-    max-width: 52rem;
-}
-
-.alerts-list.modal,
-#alert-editor-overlay .modal {
-    max-height: 90vh;
-    overflow-y: auto;
-}
-
-.alerts-table td { white-space: nowrap; }
-.alerts-table small { display: block; font-weight: normal; overflow-wrap: anywhere; }
-.alerts-table th[scope="row"] { min-width: 8rem; max-width: 18rem; }
-.alerts-table a { color: var(--accent-blue); }
-
-.detail-investment-actions {
-    margin-top: var(--space-sm);
-    font-size: 0.8rem;
-}
-
-#backtest-fields {
-    border: 0;
-    padding: 0;
-    min-width: 0;
-}
-
-.backtest-form-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
-    gap: 0 var(--space-md);
-}
-
-.backtest-panel .form-group small,
-.backtest-panel .metric-unit {
-    color: var(--text-secondary);
-}
-
-.backtest-warnings {
-    color: var(--text-secondary);
-    padding-inline-start: var(--space-lg);
-}
-
-#backtest-grid-result {
-    min-width: 0;
-}
-
-#backtest-grid-table :is(th, td):last-child {
-    min-width: 9rem;
-}
-
-#backtest-grid-table button[data-backtest-row] {
-    white-space: nowrap;
-}
-
-#backtest-saved > summary {
-    cursor: pointer;
-    font-weight: 600;
-}
-
-#backtest-saved[open] > :not(summary) {
-    margin-block-start: var(--space-md);
-}
-
-#backtest-compare-table th {
-    white-space: normal;
-}
-
 .text-muted {
     color: var(--text-muted);
 }
@@ -1911,7 +1840,6 @@ ul.watchlist-exclusion { padding-inline-start: 1.5rem; }
     text-decoration: none;
 }
 
-#btn-detail-backtest,
 .stats-daily {
     margin-top: var(--space-md);
 }

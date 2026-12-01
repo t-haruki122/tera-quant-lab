@@ -91,12 +91,15 @@ test('import result shows counts and treats untrusted entries and reasons as tex
     reset();
     const payload = '"><img src=x onerror=alert(1)>';
     renderImportResult({
-        imported: { lists: 1, items: 2, tags: 3, memos: 4 },
+        imported: { lists: 1, items: 2, tags: 3, memos: 4, holdings: 5 },
+        ignored: { alerts: 2, backtest_runs: 1 },
         skipped: [{ entry: payload, reason: payload }],
     });
     const result = byId('account-import-result');
     assert.equal(result.classList.contains('hidden'), false);
     assert.match(result.textContent, /リスト 1 件、銘柄 2 件、タグ 3 件、メモ 4 件/);
+    assert.match(result.textContent, /保有銘柄 5 件/);
+    assert.match(result.textContent, /旧形式のデータ 3 件を除外しました/);
     assert.match(result.textContent, /スキップ 1 件/);
     assert.ok(result.textContent.endsWith(`${payload} — ${payload}`));
     assert.equal(result.innerHTML, '');
@@ -138,7 +141,7 @@ test('replace import waits for confirmation, keeps errors inline, and returns to
     form.requestSubmit();
     assert.equal(document.activeElement, message);
     assert.match(readFileSync('frontend/index.html', 'utf8'),
-        /id="import-replace-message"[^>]*>リスト（保有株数・口数と現金を含む）、メモ、価格アラート、保存済みバックテストのうち、バックアップに含まれる種類のデータを置き換えますか？/);
+        /id="import-replace-message"[^>]*>リスト（保有株数・口数と現金を含む）、メモをバックアップの内容で置き換えますか？/);
     assert.equal(settings.classList.contains('hidden'), true);
     pressKey(overlay, message, 'Escape');
     assert.equal(overlay.classList.contains('hidden'), true);

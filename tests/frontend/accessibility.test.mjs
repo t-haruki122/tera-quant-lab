@@ -8,7 +8,6 @@ const { bindAuthEvents } = await fromRepo('frontend/js/auth.js');
 const { bindListEvents, renderListTable } =
     await fromRepo('frontend/js/list.js');
 const { loadFinancials } = await fromRepo('frontend/js/detail.js');
-const { renderStrategies, renderGridResult } = await fromRepo('frontend/js/backtest.js');
 const { state } = await fromRepo('frontend/js/state.js');
 const { showToast } = await fromRepo('frontend/js/utils.js');
 const byId = id => document.getElementById(id);
@@ -24,7 +23,7 @@ test('every static button and field has an accessible name, including icon-only 
         (html.match(/role="dialog" aria-modal="true" aria-labelledby="[^"]+"/g) ?? []).length);
 });
 
-test('generated watchlist, financial, and backtest controls also have names and labels', async () => {
+test('generated watchlist and financial controls also have names and labels', async () => {
     state.currentUser = { id: 7 };
     state.listItems = [{ symbol: 'AAPL', name: 'Apple', tags: ['テック'] }, { symbol: '7203.T', loading: true }];
     renderListTable();
@@ -35,13 +34,6 @@ test('generated watchlist, financial, and backtest controls also have names and 
     globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ history: [] }) });
     await loadFinancials('AAPL', {});
     assertAccessibleControls(byId('financials-body').innerHTML);
-    renderStrategies({ rank_metrics: ['sharpe'], strategies: [{ name: 'sma', params: [
-        { name: '期間', type: 'int', default: 5, min: 1 },
-        { name: '方向', type: 'bool', default: true },
-    ] }] });
-    assertAccessibleControls(byId('backtest-params').innerHTML + byId('backtest-grid-params').innerHTML);
-    renderGridResult({ rank_by: 'sharpe', results: [{ rank: 1, params: {}, metrics: {} }] });
-    assertAccessibleControls(byId('backtest-grid-table').innerHTML);
 });
 
 test('add-stock modal traps Tab in both directions and Escape restores focus', () => {

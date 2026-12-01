@@ -18,8 +18,6 @@ type JSONObject = dict[str, Any]
 class ToolClient(Protocol):
     async def get(self, path: str, *, params: dict[str, str] | None = None) -> JSONObject: ...
     async def get_user(self, suffix: str) -> JSONObject: ...
-    async def get_saved_run(self, suffix: str = "") -> JSONObject: ...
-    async def run_backtest(self, body: JSONObject) -> JSONObject: ...
 
 
 _GET_PATHS = re.compile(
@@ -31,10 +29,8 @@ _GET_PATHS = re.compile(
     r"|/symbols/search"
     r"|/jquants/status"
     r"|/user/me"
-    r"|/user/[1-9][0-9]*/(?:lists(?:/[1-9][0-9]*/summary)?|alerts)"
-    r"|/backtest/(?:strategies|runs(?:/[1-9][0-9]*)?)"
+    r"|/user/[1-9][0-9]*/lists(?:/[1-9][0-9]*/summary)?"
 )
-_POST_PATHS = {"/backtest/run"}
 
 
 @dataclass(frozen=True)
@@ -106,14 +102,11 @@ class TQLClient:
     ) -> httpx.Response:
         legacy_login = self._request_identity is None and not self._settings.api_token and path == "/user/login"
         if not ((method == "GET" and _GET_PATHS.fullmatch(path))
-                or (method == "POST" and (path in _POST_PATHS or legacy_login))):
+                or (method == "POST" and legacy_login)):
             raise ToolError("読み取り専用 MCP で許可されていない API です。")
         headers = {"Authorization": f"Bearer {token}"} if token else None
-        timeout = self._settings.timeout_seconds
-        if path == "/backtest/run":
-            timeout = max(timeout, 120)
         try:
-            return await self._http.request(method, path, params=params, json=body, headers=headers, timeout=timeout)
+            return await self._http.request(method, path, params=params, json=body, headers=headers)
         except httpx.RequestError:
             message = f"アプリに接続できません（TQL_BASE_URL={self._settings.base_url}）。サーバーが起動しているか確認してください。"
             raise ToolError(self._redact(message, token)) from None
@@ -171,22 +164,11 @@ class TQLClient:
         token = self._request_identity().token if self._request_identity else self._settings.api_token
         return self._read_json(await self._send("GET", path, params=params, token=token), token)
 
-    async def _authenticated_request(
-        self, method: str, path: str, *, body: JSONObject | None = None,
-    ) -> JSONObject:
+    async def get_user(self, suffix: str) -> JSONObject:
         login = await self._authenticate()
-        response = await self._send(method, path.format(user_id=login.user_id), body=body, token=login.token)
+        response = await self._send("GET", f"/user/{login.user_id}{suffix}", token=login.token)
         if response.status_code == 401 and self._request_identity is None and not self._settings.api_token:
             fresh = await self._authenticate(rejected=login)
-            response = await self._send(method, path.format(user_id=fresh.user_id), body=body, token=fresh.token)
+            response = await self._send("GET", f"/user/{fresh.user_id}{suffix}", token=fresh.token)
             return self._read_json(response, fresh.token, login.token)
         return self._read_json(response, login.token)
-
-    async def get_user(self, suffix: str) -> JSONObject:
-        return await self._authenticated_request("GET", "/user/{user_id}" + suffix)
-
-    async def get_saved_run(self, suffix: str = "") -> JSONObject:
-        return await self._authenticated_request("GET", "/backtest/runs" + suffix)
-
-    async def run_backtest(self, body: JSONObject) -> JSONObject:
-        return await self._authenticated_request("POST", "/backtest/run", body=body)

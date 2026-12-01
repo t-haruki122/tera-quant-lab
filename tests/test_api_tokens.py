@@ -13,9 +13,6 @@ from app.auth import AUTH_REQUIRED
 from app.services import api_token_service, finance_service, news_service, stock_service
 from app.timeutil import to_db, utc_iso
 
-RUN = {"symbol": "AAPL", "start_date": "2024-01-01", "end_date": "2024-01-12",
-       "strategy": "momentum", "params": {"period": 1}}
-
 
 def token_path(user):
     return f"/user/{user['id']}/api-tokens"
@@ -108,7 +105,7 @@ def test_expiry_throttle_limit_and_account_deletion(client, users, settings, mon
 
 
 def test_token_route_scope(client, users, monkeypatch):
-    alice, bob = users
+    alice, _ = users
     token = create_token(client, alice)
     headers = bearer(token["token"])
     owner = f"/user/{alice['id']}"
@@ -125,41 +122,42 @@ def test_token_route_scope(client, users, monkeypatch):
     monkeypatch.setattr(finance_service, "get_financial_history", AsyncMock(return_value={"symbol": "AAPL", "history": []}))
     monkeypatch.setattr(news_service, "get_news", AsyncMock(return_value={"symbol": "AAPL", "news": []}))
     monkeypatch.setattr("app.routers.symbols.directory.search", AsyncMock(return_value=[]))
-    for path in (f"{owner}/lists", f"{watchlist}/summary", f"{owner}/alerts", "/user/me", "/backtest/strategies",
-                 "/backtest/runs", "/stock/AAPL", "/stock/AAPL/history", "/stock/AAPL/profile", "/stock/AAPL/indicators",
+    for path in (f"{owner}/lists", f"{watchlist}/summary", "/user/me",
+                 "/stock/AAPL", "/stock/AAPL/history", "/stock/AAPL/profile", "/stock/AAPL/indicators",
                  "/stock/AAPL/financials", "/stock/AAPL/financials/history", "/stock/AAPL/news", "/forex/USDJPY",
                  "/symbols/search?q=AAPL"):
         response = client.get(path, headers=headers)
         assert response.status_code == 200, (path, response.text)
-    result = client.post("/backtest/run", headers=headers, json=RUN)
-    assert result.status_code == 200 and result.json()["metrics"]["symbol"] == "AAPL"
-    assert client.get("/backtest/runs", headers=headers).json() == {"runs": []}
-    saved_run = {"kind": "single", "request": RUN, "result": result.json()}
-    saved = client.post("/backtest/runs", headers=alice["headers"], json=saved_run)
-    assert saved.status_code == 201, saved.text
-    run_path = f"/backtest/runs/{saved.json()['id']}"
-    assert client.get(run_path, headers=headers).status_code == 200
-    assert client.get(run_path, headers=bearer(create_token(client, bob)["token"])).status_code == 404
-
     for method, path, body in (
         ("POST", f"{owner}/password", {"current_password": "password123", "new_password": "updated123"}),
         ("POST", f"{owner}/logout-all", None), ("DELETE", owner, {"current_password": "password123"}),
         ("PUT", watchlist, {"name": "changed"}), ("PUT", f"{watchlist}/cash", {"cash_jpy": 1}),
         ("POST", f"{watchlist}/items", {"symbol": "AAPL"}),
         ("PUT", f"{watchlist}/items/AAPL/shares", {"shares": 1}),
-        ("POST", f"{owner}/alerts", {"symbol": "AAPL", "kind": "above", "threshold": 100}),
-        ("PUT", f"{owner}/alerts/1", {"symbol": "AAPL", "kind": "above", "threshold": 100}),
-        ("DELETE", f"{owner}/alerts/1", None), ("POST", f"{owner}/alerts/check", None),
         ("GET", f"{owner}/export", None), ("POST", f"{owner}/import", None),
         ("GET", f"{owner}/default-list", None), ("GET", watchlist, None), ("GET", f"{watchlist}/export.csv", None),
         ("GET", f"{owner}/memo/AAPL", None), ("PUT", f"{owner}/memo/AAPL", {"memo": "test"}),
-        ("POST", "/backtest/runs", saved_run), ("PATCH", run_path, {"name": "changed"}), ("DELETE", run_path, None),
-        ("POST", "/backtest/grid", {**RUN, "grid": {"period": [1, 2]}}),
-        ("POST", "/backtest/portfolio", {**RUN, "symbols": ["AAPL"]}),
-        ("POST", "/backtest/walkforward", {**RUN, "grid": {"period": [1, 2]}, "folds": 2}),
         ("GET", token_path(alice), None), ("POST", token_path(alice), {"name": "denied"}),
         ("DELETE", f"{token_path(alice)}/{token['id']}", None),
         ("GET", "/stock/AAPL/snapshot", None), ("GET", "/stock/AAPL/dividends/history", None),
     ):
         response = client.request(method, path, headers=headers, json=body)
         assert response.status_code == 401 and response.json() == {"detail": AUTH_REQUIRED}, (method, path, response.text)
+
+
+def test_removed_routes_return_404(client, users):
+    alice, _ = users
+    owner = f"/user/{alice['id']}"
+    token = create_token(client, alice)["token"]
+    for headers in ({}, alice["headers"], bearer(token)):
+        for method, path in (
+            ("GET", "/backtest/strategies"),
+            ("POST", "/backtest/run"), ("POST", "/backtest/grid"),
+            ("POST", "/backtest/portfolio"), ("POST", "/backtest/walkforward"),
+            ("GET", "/backtest/runs"), ("POST", "/backtest/runs"),
+            ("GET", "/backtest/runs/1"), ("PATCH", "/backtest/runs/1"), ("DELETE", "/backtest/runs/1"),
+            ("GET", f"{owner}/alerts"), ("POST", f"{owner}/alerts"),
+            ("PUT", f"{owner}/alerts/1"), ("DELETE", f"{owner}/alerts/1"), ("POST", f"{owner}/alerts/check"),
+        ):
+            response = client.request(method, path, headers=headers)
+            assert response.status_code == 404, (method, path, response.text)
