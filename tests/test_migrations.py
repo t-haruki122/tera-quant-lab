@@ -33,9 +33,10 @@ def test_fresh_startup_and_second_upgrade_are_idempotent(async_db):
             added = {
                 "alembic_version", "api_stats_daily", "symbol_directory", "api_tokens",
                 "jq_issues", "jq_fin_summaries", "jq_sync_state", "fund_navs", "portfolio_snapshots",
+                "edinet_documents", "edinet_filers", "edinet_sync_state",
             }
             assert set(tables) == set(LegacyBase.metadata.tables) | added
-            assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0014"
+            assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0015"
             columns = await connection.run_sync(lambda conn: inspect(conn).get_columns("users"))
             token_version = next(column for column in columns if column["name"] == "token_version")
             assert not token_version["nullable"]
@@ -223,6 +224,30 @@ def test_jquants_upgrade_downgrade_indexes_and_existing_data(settings):
         assert not tables & set(inspect(connection).get_table_names())
         assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0010"
         assert connection.scalar(text("SELECT username FROM users WHERE id=1")) == "keep"
+    engine.dispose()
+
+
+def test_edinet_upgrade_downgrade_indexes(settings):
+    engine = create_engine(settings.database_url.replace("+aiosqlite", ""))
+    with engine.begin() as connection:
+        upgrade(connection, "0014")
+        upgrade(connection, "0015")
+        inspector = inspect(connection)
+        assert {"edinet_documents", "edinet_filers", "edinet_sync_state"} <= set(inspector.get_table_names())
+        assert inspector.get_pk_constraint("edinet_documents")["constrained_columns"] == ["doc_id"]
+        assert {tuple(item["column_names"]) for item in inspector.get_indexes("edinet_documents")} == {
+            ("edinet_code",),
+            ("issuer_edinet_code",),
+            ("subject_edinet_code",),
+            ("submitted_at",),
+        }
+        config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0014")
+        assert not {"edinet_documents", "edinet_filers", "edinet_sync_state"} & set(
+            inspect(connection).get_table_names()
+        )
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0014"
     engine.dispose()
 
 

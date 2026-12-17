@@ -174,6 +174,18 @@ def create_server(client: ToolClient) -> MCPServer[None]:
         return await client.get(f"/stock/{quote(_symbol(symbol), safe='')}/jq-financials")
 
     @server.tool(annotations=MARKET_READ)
+    async def get_disclosures(symbol: str, limit: int = 20) -> dict[str, Any]:
+        """日本株の大量保有、自社株買い、TOBに関するEDINET開示情報を取得します。"""
+        if not 1 <= limit <= 200:
+            raise ValueError("limitは1から200の範囲で指定してください")
+        data = await client.get(f"/stock/{quote(_symbol(symbol), safe='')}/disclosures", params={"limit": str(limit)})
+        for item in data.get("items", []):
+            if isinstance(item.get("pdf_url"), str) and item["pdf_url"].startswith("/edinet/"):
+                continue
+            item.pop("pdf_url", None)
+        return data
+
+    @server.tool(annotations=MARKET_READ)
     async def get_peer_comparison(symbol: str) -> dict[str, Any]:
         """同業種での ROE・PER・PBR などの中央値、順位、比較件数と最大10社の情報を取得します。"""
         return await client.get(f"/stock/{quote(_symbol(symbol), safe='')}/peers")

@@ -5,6 +5,12 @@
 import { API_BASE, CACHE_TTL, cache, state } from './state.js';
 import { logoutUser, openAuthModal } from './auth.js';
 
+export function authHeaders(extra = {}) {
+    const headers = new Headers(extra);
+    if (state.currentUser?.access_token) headers.set('Authorization', `Bearer ${state.currentUser.access_token}`);
+    return headers;
+}
+
 export async function fetchAPI(endpoint, options = {}, errorMessage = 'リクエストに失敗しました') {
     const { anonymous = false, responseType, ...requestOptions } = options;
     const requestUser = anonymous ? null : state.currentUser;

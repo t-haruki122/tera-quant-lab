@@ -12,6 +12,7 @@ import { renderFinancialHistoryChart, renderDividendHistoryChart } from './finan
 import { renderFundData, resetFundChart } from './fund.js';
 import { formatMarketValue } from './market-format.js';
 import { clearValuationCharts, loadPeers, MIX_INDEX_HELP, renderValuationHistory } from './valuation.js';
+import { renderDisclosures, resetDisclosures } from './edinet.js';
 
 let displayedQuote = null;
 let detailRequestId = 0;
@@ -49,6 +50,8 @@ export async function loadStock(symbol) {
     const path = `/stock/${encodeURIComponent(symbol)}`;
     const fund = isFundSymbol(symbol);
     const nonCompany = fund || /^\^|=[FX]$|-(?:USD|EUR|JPY)$/.test(symbol) || symbol === '1306.T';
+    const japaneseStock = /^[A-Z0-9]{4}\.T$/.test(symbol);
+    byId('edinet-card').classList.toggle('hidden', !(japaneseStock && !nonCompany));
     byId('search-input').value = symbol;
     byId('search-error').textContent = '';
     state.currentSymbol = symbol;
@@ -66,6 +69,8 @@ export async function loadStock(symbol) {
     for (const card of ['profile-card', 'financials-card', 'indicators-card', 'peers-card', 'valuation-history-card']) {
         byId(card).classList.toggle('hidden', nonCompany);
     }
+    resetDisclosures();
+    byId('edinet-body').innerHTML = skeleton;
     for (const id of ['news-card', 'stock-chart-card', 'compare-card']) {
         byId(id).classList.toggle('hidden', fund);
     }
@@ -124,6 +129,7 @@ export async function loadStock(symbol) {
             loadPeers(path, isCurrent, Promise.all([profilePanel, indicatorsPanel])),
             loadPanel(`${path}/valuation-history`, 'valuation-history-body', renderValuationHistory, isCurrent),
         );
+        if (japaneseStock) panels.push(loadPanel(`/stock/${encodeURIComponent(symbol)}/disclosures`, 'edinet-body', renderDisclosures, isCurrent));
     }
     await Promise.all(panels);
 }

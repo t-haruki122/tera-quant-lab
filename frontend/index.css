@@ -634,6 +634,9 @@ a.market-card:focus-visible {
 .peer-percentile { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); }
 .peer-percentile meter { width: 4rem; }
 .valuation-note, .valuation-charts p { font-size: 0.85rem; }
+.edinet-filter { margin: 0 var(--space-xs) var(--space-sm) 0; padding: .35rem .7rem; border: 1px solid var(--border-color); border-radius: 999px; background: transparent; color: inherit; cursor: pointer; }
+.edinet-filter.active { background: var(--accent-blue); border-color: var(--accent-blue); color: white; }
+.edinet-badge { display: inline-block; padding: .15rem .5rem; border-radius: 999px; background: var(--surface-alt, rgba(100,116,139,.2)); white-space: nowrap; }
 .valuation-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: var(--space-lg); }
 .valuation-plot { position: relative; height: 12rem; }
 #valuation-history-body details { margin-block: var(--space-sm); }

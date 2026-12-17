@@ -23,7 +23,7 @@ TOOL_NAMES = {
     "list_watchlists", "get_watchlist", "get_stock", "get_financials",
     "get_price_history", "get_news", "get_exchange_rate",
     "search_symbols", "get_market_overview", "get_jp_financials",
-    "get_peer_comparison", "get_valuation_history",
+    "get_peer_comparison", "get_valuation_history", "get_disclosures",
     "get_portfolio_risk", "get_portfolio_history",
 }
 
@@ -176,6 +176,22 @@ def test_jquants_reads_are_allowlisted_for_stdio():
             assert await api.get("/jquants/status") == {"enabled": True}
             with pytest.raises(ToolError, match="許可されていない"):
                 await api.get("/jquants/sync")
+        assert requests == expected
+
+    asyncio.run(scenario())
+
+
+def test_edinet_disclosures_tool_uses_app_relative_read_route():
+    expected = [("GET", "/stock/7203.T/disclosures")]
+    payload = {"symbol": "7203.T", "items": [{"pdf_url": "/edinet/documents/S100ABCD/pdf"}]}
+
+    async def scenario():
+        api, requests = mock_client({expected[0]: payload}, Settings())
+        async with api:
+            server = create_server(api)
+            assert await call(server, "get_disclosures", symbol="7203.t") == payload
+            with pytest.raises(ToolError):
+                await api.get("/edinet/documents/S100ABCD/pdf")
         assert requests == expected
 
     asyncio.run(scenario())

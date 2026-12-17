@@ -72,6 +72,18 @@ export function updateStatsDashboard(data) {
     const jqStatus = document.getElementById('dash-jquants-status');
     if (jqStatus.textContent !== status) jqStatus.textContent = status;
 
+    const edinet = data.edinet;
+    const edinetStatus = document.getElementById('dash-edinet-status');
+    if (edinetStatus) {
+        let label = '未設定';
+        if (edinet?.configured) {
+            if (!edinet.active) label = '無効';
+            else if (edinet.last_error) label = 'エラー';
+            else label = `同期済み ${edinet.completed_dates}/${edinet.planned_dates}日`;
+        }
+        if (edinetStatus.textContent !== label) edinetStatus.textContent = label;
+    }
+
     const daily = document.getElementById('dash-daily-totals');
     daily.textContent = '';
     for (const day of data.last_7_days ?? []) {

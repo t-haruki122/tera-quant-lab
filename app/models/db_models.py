@@ -350,3 +350,45 @@ class JQSyncState(Base):
 
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[str] = mapped_column(Text)
+
+
+class EdinetDocument(Base):
+    __tablename__ = "edinet_documents"
+    __table_args__ = (Index("ix_edinet_documents_edinet_code", "edinet_code"),
+                      Index("ix_edinet_documents_issuer_edinet_code", "issuer_edinet_code"),
+                      Index("ix_edinet_documents_subject_edinet_code", "subject_edinet_code"),
+                      Index("ix_edinet_documents_submitted_at", "submitted_at"))
+    doc_id: Mapped[str] = mapped_column(String(8), primary_key=True)
+    file_date: Mapped[UTCDate | None] = mapped_column(Date)
+    seq_number: Mapped[int | None] = mapped_column(Integer)
+    edinet_code: Mapped[str | None] = mapped_column(String(6))
+    sec_code: Mapped[str | None] = mapped_column(String(5))
+    filer_name: Mapped[str | None] = mapped_column(Text)
+    doc_type_code: Mapped[str | None] = mapped_column(String(3))
+    doc_description: Mapped[str | None] = mapped_column(Text)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime)
+    issuer_edinet_code: Mapped[str | None] = mapped_column(String(6))
+    subject_edinet_code: Mapped[str | None] = mapped_column(String(6))
+    parent_doc_id: Mapped[str | None] = mapped_column(String(8))
+    pdf_flag: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    legal_status: Mapped[str | None] = mapped_column(String(1))
+    fetched_at: Mapped[datetime | None] = mapped_column(DateTime)
+    content_rev_at: Mapped[datetime | None] = mapped_column(DateTime)
+    hidden: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    disclosure_rev_at: Mapped[datetime | None] = mapped_column(DateTime)
+    withdrawn: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class EdinetFiler(Base):
+    __tablename__ = "edinet_filers"
+    __table_args__ = (Index("ix_edinet_filers_sec_code", "sec_code"),)
+    edinet_code: Mapped[str] = mapped_column(String(6), primary_key=True)
+    sec_code: Mapped[str] = mapped_column(String(5), nullable=False)
+    filer_name: Mapped[str | None] = mapped_column(Text)
+    last_seen: Mapped[UTCDate] = mapped_column(Date, nullable=False)
+
+
+class EdinetSyncState(Base):
+    __tablename__ = "edinet_sync_state"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text)

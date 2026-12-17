@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.database import get_db
+from app.services.edinet_sync import sync_status as edinet_sync_status
 from app.services.jquants_sync import sync_status
 from app.stats import stats
 
@@ -17,4 +18,6 @@ async def get_system_stats(db: AsyncSession = Depends(get_db)):
     settings = get_settings()
     if settings.jquants_api_key:
         result["jquants"] = await sync_status(db, settings, counts=False)
+    if settings.edinet_api_key:
+        result["edinet"] = await edinet_sync_status(db, settings, counts=False)
     return result

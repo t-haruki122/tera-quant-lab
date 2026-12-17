@@ -279,6 +279,14 @@ def test_stock_detail_chart_periods_valuation_and_index_panels(dashboard):
     expect(peers.get_by_role("table", name="指標別の業種内比較")).to_be_visible()
     expect(peers.get_by_role("cell", name="12.50%", exact=True).first).to_be_visible()
     expect(page.get_by_role("region", name="PER・PBRの推移")).to_be_visible()
+    disclosures = page.get_by_role("region", name="開示（EDINET）")
+    disclosure_row = disclosures.get_by_role("row").filter(has_text="サンプル投資家")
+    expect(disclosure_row.get_by_text("大量保有", exact=True)).to_be_visible()
+    with page.expect_response(re.compile(r"/edinet/documents/S100E2E1/pdf$")) as pdf_response:
+        with page.expect_popup() as pdf_page:
+            disclosure_row.get_by_role("button", name="PDF").click()
+    assert pdf_response.value.status == 200
+    assert not pdf_page.value.is_closed()
     expect_chart(page, "PERの推移")
     expect_chart(page, "PBRの推移")
     expect(page.get_by_role("link", name=re.compile("トヨタ自動車のテスト用ニュース"))).to_be_visible()

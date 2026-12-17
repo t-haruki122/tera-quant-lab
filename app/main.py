@@ -19,8 +19,9 @@ from app.database import init_db
 from app.exceptions import register_exception_handlers
 from app.mcp_http import MCP_PATHS, AppCORSMiddleware, MCPGateway, serve_mcp
 from app.middleware import InternalErrorMiddleware, RequestIDFilter, RequestMiddleware, TokenRedactingFormatter
-from app.routers import api_tokens, forex, jquants, market, stats, stock, symbols, user
+from app.routers import api_tokens, edinet, forex, jquants, market, stats, stock, symbols, user
 from app.services.cache_warmer import warm_cache_periodically
+from app.services.edinet_sync import sync_edinet_periodically
 from app.services.jquants_sync import sync_jquants_periodically
 from app.services.portfolio_snapshot_service import capture_periodically
 from app.services.symbol_directory import initialize_symbol_directory
@@ -80,6 +81,7 @@ async def lifespan(app: FastAPI):
     symbol_task = asyncio.create_task(initialize_symbol_directory(settings))
     flush_task = asyncio.create_task(app_stats.flush_periodically(settings.stats_flush_seconds))
     jquants_task = None
+    edinet_task = asyncio.create_task(sync_edinet_periodically(settings)) if settings.edinet_active else None
     if settings.jquants_active:
         jquants_task = asyncio.create_task(sync_jquants_periodically(settings))
     elif not settings.jquants_api_key:
@@ -105,6 +107,10 @@ async def lifespan(app: FastAPI):
             jquants_task.cancel()
             with suppress(asyncio.CancelledError):
                 await jquants_task
+        if edinet_task is not None:
+            edinet_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await edinet_task
         if warm_task is not None:
             warm_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -167,6 +173,7 @@ app.include_router(forex.router)
 app.include_router(market.router)
 app.include_router(symbols.router)
 app.include_router(jquants.router)
+app.include_router(edinet.router)
 app.router.routes.extend(Route(path, MCPGateway(), name="mcp") for path in MCP_PATHS)
 
 # 例外ハンドラー登録

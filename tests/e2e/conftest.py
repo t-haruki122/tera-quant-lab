@@ -47,6 +47,8 @@ def run_server(root, registration_mode):
         "SYMBOL_DIRECTORY_ENABLED": "false",
         "JQUANTS_ENABLED": "false",
         "JQUANTS_API_KEY": "",
+        "EDINET_ENABLED": "false",
+        "EDINET_API_KEY": "",
         "CACHE_WARM_ENABLED": "false",
         "PORTFOLIO_SNAPSHOTS_ENABLED": "true",
         "YFINANCE_CACHE_DIR": "",

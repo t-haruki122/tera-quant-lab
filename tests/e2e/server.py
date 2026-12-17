@@ -11,6 +11,7 @@ from pathlib import Path
 
 import uvicorn
 from curl_cffi import requests as curl_requests
+from pydantic import SecretStr
 
 from app.clients import fund_client
 from app.clients.news_client import NewsClient
@@ -183,7 +184,9 @@ def serve(root):
         raise RuntimeError("Browser tests require loopback and the isolated app.db")
     block_external_network(root)
     from app import database, main
-    from app.models.db_models import SymbolDirectoryEntry
+    from app.config import Settings
+    from app.models.db_models import EdinetDocument, EdinetFiler, SymbolDirectoryEntry
+    from app.routers import edinet as edinet_router
     from app.services import (
         finance_service,
         forex_service,
@@ -205,6 +208,30 @@ def serve(root):
     NewsClient.get_news = news
     fund_client.fetch_latest = fund
 
+    edinet_settings = Settings(_env_file=None)
+    edinet_settings.edinet_enabled = True
+    edinet_settings.edinet_api_key = SecretStr("offline-e2e-key")
+    edinet_router.get_settings = lambda: edinet_settings
+
+    class FakeEdinetClient:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            pass
+
+        async def pdf(self, _doc_id):
+            return (
+                b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
+                b"2 0 obj<</Type/Pages/Count 0/Kids[]>>endobj\n"
+                b"trailer<</Root 1 0 R>>\n%%EOF"
+            )
+
+    edinet_router.EdinetClient = FakeEdinetClient
+
     migrate = main.init_db
 
     async def migrate_and_seed_directory():
@@ -216,6 +243,23 @@ def serve(root):
                     symbol=symbol, name=name, search_key=normalize_name(name), market="JP" if japanese else "US",
                     sector=sector, is_etf=False, source="jpx" if japanese else "nasdaqtrader", updated_at=to_db(),
                 ))
+            db.add(
+                EdinetFiler(edinet_code="E72030", sec_code="72030", filer_name="トヨタ自動車", last_seen=date.today())
+            )
+            db.add(
+                EdinetDocument(
+                    doc_id="S100E2E1",
+                    file_date=date.today(),
+                    edinet_code="E99999",
+                    issuer_edinet_code="E72030",
+                    doc_type_code="350",
+                    doc_description="大量保有報告書のテスト",
+                    filer_name="サンプル投資家",
+                    pdf_flag=True,
+                    legal_status="1",
+                    fetched_at=to_db(),
+                )
+            )
         await symbol_directory.directory.load()
 
     main.init_db = migrate_and_seed_directory

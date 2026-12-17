@@ -69,6 +69,10 @@ class TokenRedactingFormatter(logging.Formatter):
         key = get_settings().jquants_api_key
         if key:
             message = message.replace(key.get_secret_value(), "[非表示]")
+        key = get_settings().edinet_api_key
+        if key:
+            message = message.replace(key.get_secret_value(), "[非表示]")
+        message = re.sub(r"(?i)(Subscription-Key=)[^&\s]+", r"\1[非表示]", message)
         return TOKEN_PATTERN.sub("[非表示]", message)
 
 

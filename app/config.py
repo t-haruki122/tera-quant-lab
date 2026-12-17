@@ -66,6 +66,12 @@ class Settings(BaseSettings):
     jquants_base_url: str = "https://api.jquants.com/v2"
     jquants_history_years: int = Field(default=2, ge=1, le=20)
     jquants_delay_weeks: int = Field(default=12, ge=0, le=52)
+    edinet_api_key: SecretStr | None = None
+    edinet_enabled: bool = True
+    edinet_history_days: int = Field(default=365, ge=1, le=3650)
+    edinet_min_request_interval_seconds: float = Field(default=3, gt=0, allow_inf_nan=False)
+    edinet_base_url: str = "https://api.edinet-fsa.go.jp/api/v2"
+    edinet_sync_interval_minutes: int = Field(default=30, ge=5)
     yfinance_cache_dir: str = ""
     stats_flush_seconds: float = Field(default=60, gt=0, allow_inf_nan=False)
 
@@ -120,6 +126,15 @@ class Settings(BaseSettings):
     @property
     def jquants_active(self) -> bool:
         return self.jquants_enabled and bool(self.jquants_api_key)
+
+    @field_validator("edinet_api_key", mode="before")
+    @classmethod
+    def normalize_edinet_key(cls, value):
+        return (value.strip() or None) if isinstance(value, str) else value
+
+    @property
+    def edinet_active(self) -> bool:
+        return self.edinet_enabled and bool(self.edinet_api_key)
 
     def has_weak_secret(self) -> bool:
         secret = self.secret_key.strip()

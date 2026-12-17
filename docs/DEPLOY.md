@@ -65,6 +65,28 @@ uv run --frozen python scripts/sync_jquants.py --dates-from 2026-08-31 --dates-t
 
 CLI は同じ `DATABASE_URL` を使用します。同期中に CLI を実行すると先行処理が優先されます。日付を指定すると対象の平日を再取得でき、同じ開示番号の保存済みデータは上書きされます。通常の同期開始位置は維持します。取得したデータはマイグレーション `0011` で追加される3テーブルに保存されます。
 
+## EDINET の設定
+
+EDINET の開示情報を利用する場合は、EDINET でアカウント作成 → 電話番号の多要素認証 → API キー発行の順に準備し、個人用の API キーを `.env` の `EDINET_API_KEY` に設定してください。キーは個人のもので、共有しないでください。同期した開示には「出典: EDINET（金融庁）」と表示します。
+
+| 設定 | 既定値 | 説明 |
+| --- | --- | --- |
+| `EDINET_API_KEY` | 空欄 | 空欄の場合 EDINET は無効 |
+| `EDINET_ENABLED` | `true` | `false` で機能を無効化 |
+| `EDINET_HISTORY_DAYS` | `365` | 遡る日数（1〜3650） |
+| `EDINET_MIN_REQUEST_INTERVAL_SECONDS` | `3` | リクエスト間の最小秒数（正数） |
+| `EDINET_BASE_URL` | `https://api.edinet-fsa.go.jp/api/v2` | API 接続先 |
+| `EDINET_SYNC_INTERVAL_MINUTES` | `30` | 周期同期の間隔（5分以上） |
+
+初回バックフィルはおよそ「履歴日数 × リクエスト間隔」の時間がかかります。進捗は `GET /edinet/status` または `uv run --frozen python scripts/sync_edinet.py --status` で確認できます。今日と昨日は毎回再取得し、それ以前の日は確定済みとして再取得を省略します。
+
+```powershell
+uv run --frozen python scripts/sync_edinet.py
+uv run --frozen python scripts/sync_edinet.py --status
+```
+
+EDINET のデータはマイグレーション `0015` で追加される3テーブルに保存されます。API キーは URL のクエリで送られるため、ログ出力では自動的に伏せ字にしています。
+
 ## LXC にインストールする
 
 1. LXC 内でデプロイ作業をする一般ユーザーに `sudo` を用意し、Python 3.12 の環境を `uv` で作ります。`<リポジトリURL>` を実際のURLに置き換えます。すでに用意したリポジトリも使えます。

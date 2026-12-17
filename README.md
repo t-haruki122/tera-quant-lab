@@ -117,6 +117,10 @@ J-Quants の無料プランに登録し、ダッシュボードで API キーを
 | `JQUANTS_HISTORY_YEARS` | `2` | 初回同期で遡る年数 |
 | `JQUANTS_DELAY_WEEKS` | `12` | 同期対象の終了日を当日から遡る週数 |
 
+### EDINET の設定
+
+日本株の詳細画面に、大量保有報告書・自己株券買付状況報告書・公開買付（TOB）関連書類の一覧を表示します（出典: EDINET（金融庁））。EDINET でアカウントを作成し、電話番号の多要素認証のあと API キーを発行して、`.env` に `EDINET_API_KEY=発行したキー` を設定します。キーは個人用のため共有しないでください。初回同期は `EDINET_HISTORY_DAYS × EDINET_MIN_REQUEST_INTERVAL_SECONDS`（既定で約20分）かかります。設定と CLI の詳細はデプロイ手順を参照してください。[EDINET の設定](docs/DEPLOY.md#edinet-の設定)
+
 ## アクセス先
 
 - アプリ: `http://localhost:8000/`
