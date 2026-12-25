@@ -1829,16 +1829,39 @@ ul.watchlist-exclusion { padding-inline-start: 1.5rem; }
 
 .portfolio-risk [role="status"]:empty { display: none; }
 .portfolio-risk section, .portfolio-risk-metrics { margin-block: var(--space-md); }
-.portfolio-risk h3 { margin-block-end: var(--space-xs); font-size: 0.95rem; }
+.portfolio-risk h3 { margin-block: var(--space-lg) var(--space-xs); font-size: 1.05rem; }
 .portfolio-risk-note, .portfolio-risk small { color: var(--text-secondary); font-size: 0.8rem; }
+.portfolio-risk-headline { margin-block: var(--space-md); line-height: 1.7; }
+.portfolio-risk-headline p { margin-block: 0 var(--space-xs); }
+.portfolio-risk-headline p:first-child { font-size: 1.1rem; }
+.portfolio-risk-losses { list-style: none; margin: 0; padding: 0; }
+.portfolio-risk-losses li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-xs) var(--space-sm);
+    padding-block: var(--space-sm);
+    border-block-end: 1px solid var(--border-color);
+}
+.portfolio-risk-losses strong { margin-inline-start: auto; font-size: 1.15rem; }
+.portfolio-risk-losses small, .portfolio-risk-losses meter { flex: 0 0 100%; }
+.portfolio-risk-losses meter::-webkit-meter-optimum-value { background: var(--accent-violet); }
+.portfolio-risk-losses meter::-moz-meter-bar { background: var(--accent-violet); }
+.portfolio-risk-contributions li > small { grid-column: 1 / -1; }
+.risk-stress-table td small { display: block; }
+.risk-stress-table td, .risk-stress-table thead th, .risk-correlation-table td { white-space: nowrap; }
+.portfolio-risk meter { border: 0; background: none; }
+.portfolio-risk meter::-webkit-meter-bar { border: 0; background: var(--border-color); }
+.portfolio-risk-details > summary { cursor: pointer; font-weight: 700; }
+.portfolio-risk-details h4 { margin-block-end: var(--space-xs); }
 .portfolio-risk-coverage {
-    padding: var(--space-sm) var(--space-md);
+    padding: var(--space-sm) var(--space-md) var(--space-sm) 1.75rem;
+    font-size: 0.85rem;
     border-inline-start: 0.25rem solid var(--accent-blue);
     border-radius: var(--radius-sm);
     background: var(--bg-input);
 }
-.portfolio-risk-coverage p { margin-block: 0; font-weight: 700; }
-.portfolio-risk-coverage ul { margin-block: var(--space-xs) 0; padding-inline-start: 1.25rem; }
 .portfolio-risk-metrics {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
@@ -1855,7 +1878,7 @@ ul.watchlist-exclusion { padding-inline-start: 1.5rem; }
 .portfolio-risk-card dt { font-size: 0.8rem; }
 .portfolio-risk-card dd { margin-inline-start: 0; }
 .portfolio-risk-card dd:not(.portfolio-risk-note) { font-size: 1.2rem; font-weight: 700; }
-.portfolio-risk-contributions { list-style: none; padding: 0; }
+.portfolio-risk-contributions { list-style: none; margin-block-start: var(--space-sm); padding: 0; }
 .portfolio-risk-contributions li {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, auto);

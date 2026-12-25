@@ -175,7 +175,7 @@ def test_portfolio_risk_periods_history_and_mobile_layout(dashboard, app_server,
         enter_amount(fund.get_by_role("spinbutton", name="FUND-0331418A の口数"), 10_000)
         expect_total(page, "評価額合計", "49,680 円")
     assert saved.value.ok
-    disclosure = panel.locator("summary")
+    disclosure = panel.locator("> summary")
     expect(disclosure).to_have_text("リスク分析")
     expect(panel.get_by_role("button", name="1年")).to_be_hidden()
     with page.expect_response(re.compile(r"/risk\?period=1y$")) as first:
@@ -183,9 +183,12 @@ def test_portfolio_risk_periods_history_and_mobile_layout(dashboard, app_server,
     assert first.value.ok
     risk = first.value.json()
     assert risk["observation_count"] >= 60 and risk["metrics"]["volatility_pct"] > 0
+    expect(panel.get_by_text("いまの持ち方で過去1年をすごしていたら", exact=False)).to_be_visible()
+    expect(panel.get_by_role("table", name="相場が動いたときの資産額の変化")).to_be_visible()
+    expect(panel.get_by_text("年率ボラティリティ", exact=True)).to_be_hidden()
+    panel.get_by_text("くわしい数字を見る（専門用語あり）").click()
     expect(panel.get_by_text("年率ボラティリティ", exact=True)).to_be_visible()
     expect(panel.get_by_text("代替指標: ACWI", exact=False)).to_be_visible()
-    expect(panel.get_by_role("table", name="シナリオ別の評価額への影響")).to_be_visible()
     expect(panel.get_by_role("table", name="円建て日次リターンの相関係数")).to_be_visible()
     region = panel.get_by_role("region", name="保有銘柄の相関行列").last
     region.focus()
@@ -203,6 +206,8 @@ def test_portfolio_risk_periods_history_and_mobile_layout(dashboard, app_server,
         panel.get_by_role("button", name="3年").click()
     assert second.value.ok and second.value.json()["observation_count"] > risk["observation_count"]
     expect(panel.get_by_role("button", name="3年")).to_have_attribute("aria-pressed", "true")
+    expect(panel.get_by_text("過去3年をすごしていたら", exact=False)).to_be_visible()
+    expect(panel.get_by_text("年率ボラティリティ", exact=True)).to_be_visible()
     expect_chart(page, "日次の評価額の折れ線グラフ")
     expect(panel.get_by_text("過去の値動きに基づく参考値です。将来の結果を示すものではありません。")).to_be_visible()
     expect_no_page_overflow(page)
