@@ -71,6 +71,13 @@ class HoldingRisk(BaseModel):
     data_notes: list[str]
 
 
+class ExcludedHolding(BaseModel):
+    symbol: str
+    name: str
+    weight_pct: float | None
+    first_date: date
+
+
 class StressImpact(BaseModel):
     label: str
     change_jpy: float
@@ -92,8 +99,11 @@ class PortfolioRisk(BaseModel):
     list_id: int
     period: RiskPeriod
     as_of: date
+    requested_from_date: date
     from_date: date | None
     to_date: date | None
+    excluded_holdings: list[ExcludedHolding]
+    coverage_notes: list[str]
     total_value_jpy: float
     observation_count: int
     metrics: RiskMetrics

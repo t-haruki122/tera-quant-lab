@@ -63,6 +63,8 @@ def test_portfolio_reads_are_allowlisted_and_bounded_for_stdio():
                 "symbol": "FUND-03317172", "data_source": "代替指標: 1306.T",
                 "excluded_price_points": 1, "data_notes": [data_note],
             }] + [{"symbol": f"S{i}", "data_source": "実データ"} for i in range(34)],
+            "coverage_notes": ["limited coverage"],
+            "excluded_holdings": [{"symbol": "SHORT", "name": "Short", "weight_pct": 2.2, "first_date": "2026-03-12"}],
             "notes": ["観測値"] * 30,
             "correlation": {"symbols": ["A", "B", "C"],
                             "values": [[1, None, -0.8], [None, 1, 0.3], [-0.8, 0.3, 1]], "omitted_count": 20},
@@ -85,6 +87,8 @@ def test_portfolio_reads_are_allowlisted_and_bounded_for_stdio():
             assert risk["metrics"]["volatility_pct"] == 12 and risk["stress"]
             assert risk["holdings"][0]["excluded_price_points"] == 1
             assert risk["holdings"][0]["data_notes"] == [data_note]
+            assert risk["coverage_notes"] == ["limited coverage"]
+            assert risk["excluded_holdings"][0]["symbol"] == "SHORT"
             assert risk["top_correlations"] == [
                 {"symbols": ["A", "C"], "correlation": -0.8},
                 {"symbols": ["B", "C"], "correlation": 0.3},

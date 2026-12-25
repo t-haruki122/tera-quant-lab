@@ -39,10 +39,11 @@ function renderMetrics(metrics) {
     </dl>`;
 }
 
-function renderContributions(holdings) {
+function renderContributions(holdings, hasExcluded) {
     const available = holdings.filter(item => Number.isFinite(item.risk_contribution_pct));
     return `<section aria-labelledby="risk-contribution-heading">
         <h3 id="risk-contribution-heading">銘柄別のリスク寄与度</h3>
+        ${hasExcluded ? '<p class="portfolio-risk-note">上記の除外銘柄を除いた保有分の寄与度です。</p>' : ''}
         ${available.length ? `<ul class="portfolio-risk-contributions">${available.map(item => {
             const contribution = item.risk_contribution_pct;
             const magnitude = Math.min(100, Math.abs(contribution));
@@ -92,11 +93,16 @@ function renderCorrelation({ symbols, values }) {
 export function riskMarkup(data) {
     const { holdings, metrics, stress, stress_method: method, correlation, notes } = data;
     const range = dateRange(data.from_date, data.to_date);
-    return `${renderMetrics(metrics)}${renderContributions(holdings)}${renderStress(stress, method)}
+    const coveredPeriod = data.from_date && data.to_date
+        ? `計算期間 ${escapeHtml(data.from_date)} ～ ${escapeHtml(data.to_date)}（共通観測数 ${escapeHtml(data.observation_count)}件）`
+        : `計算期間 算出できません（共通観測数 ${escapeHtml(data.observation_count)}件）`;
+    const coverage = (data.coverage_notes ?? []).map(note => `<li>${escapeHtml(note)}</li>`).join('');
+    return `<div class="portfolio-risk-coverage"><p>${coveredPeriod}</p>${coverage ? `<ul>${coverage}</ul>` : ''}</div>
+        ${renderMetrics(metrics)}${renderContributions(holdings, data.excluded_holdings?.length > 0)}${renderStress(stress, method)}
         ${renderCorrelation(correlation)}
         <section aria-labelledby="risk-sources-heading">
             <h3 id="risk-sources-heading">データの出典と観測数</h3>
-            <p class="portfolio-risk-note">共通観測数 ${escapeHtml(data.observation_count)}件${range ? ` · ${range}` : ''}</p>
+            <p class="portfolio-risk-note">${range ? `実際の観測範囲 ${range}` : '実際の観測範囲はありません'}</p>
             <ul class="portfolio-risk-sources">${holdings.map(item => `<li>${escapeHtml(item.symbol)} · ${escapeHtml(item.data_source)}
                 ${item.data_notes?.length ? `<ul>${item.data_notes.map(note => `<li>${escapeHtml(note)}</li>`).join('')}</ul>` : ''}
             </li>`).join('')}</ul>

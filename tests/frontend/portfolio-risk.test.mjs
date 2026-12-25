@@ -13,10 +13,11 @@ const user = { id: 7, access_token: 'test' };
 const positions = [{ symbol: '7203.T', shares: 1 }];
 const storageKey = 'stockAnalyzerPortfolioRiskOpen';
 const attack = '<img src=x onerror=alert(1)>';
-const range = { from_date: '2025-12-01', to_date: '2026-11-30' };
+const range = { requested_from_date: '2025-12-01', from_date: '2025-12-01', to_date: '2026-11-30' };
 const payload = (observationCount = 241) => ({
     ...range,
     observation_count: observationCount,
+    coverage_notes: [],
     metrics: {
         volatility_pct: 14, max_drawdown: { pct: -8, peak_date: range.from_date, trough_date: range.to_date },
         var_95_1d: { loss_jpy: 2000, loss_pct: 4 },
@@ -39,6 +40,7 @@ function reset() {
 
 test('risk tiles, contributions, stress and correlation use text and escaped data', () => {
     const markup = riskMarkup(payload());
+    assert.match(markup, /計算期間 2025-12-01 ～ 2026-11-30（共通観測数 241件）/);
     assert.match(markup, /年率ボラティリティ[\s\S]*14\.00%/);
     assert.match(markup, /最大ドローダウン[\s\S]*-8\.00%[\s\S]*2025-12-01 ～ 2026-11-30/);
     assert.match(markup, /95% VaR\(1日\)[\s\S]*2,000 円[\s\S]*4\.00% · 過去分布/);
@@ -51,6 +53,15 @@ test('risk tiles, contributions, stress and correlation use text and escaped dat
     assert.match(markup, /共通観測数 241件/);
     assert.equal((markup.match(/&lt;img src=x onerror=alert\(1\)&gt;/g) ?? []).length, 9);
     assert.doesNotMatch(markup, /<img|<script|\sstyle=/);
+    const noted = payload();
+    noted.coverage_notes = [attack];
+    noted.excluded_holdings = [{ symbol: 'SHORT' }];
+    assert.doesNotMatch(markup, /除外銘柄を除いた保有分/);
+    assert.match(riskMarkup(noted), /除外銘柄を除いた保有分/);
+    const notedMarkup = riskMarkup(noted);
+    assert.ok(notedMarkup.indexOf('portfolio-risk-coverage') < notedMarkup.indexOf('portfolio-risk-metrics'));
+    assert.match(notedMarkup, /<li>&lt;img src=x onerror=alert\(1\)&gt;<\/li>/);
+    assert.match(riskMarkup({ ...payload(), from_date: null, to_date: null }), /計算期間 算出できません/);
     const section = readFileSync('frontend/index.html', 'utf8').split('<details class="portfolio-risk')[1].split('</details>')[0];
     assertAccessibleControls(section + markup);
     assert.match(section, /過去の値動きに基づく参考値です。将来の結果を示すものではありません。/);

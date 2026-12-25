@@ -1831,6 +1831,14 @@ ul.watchlist-exclusion { padding-inline-start: 1.5rem; }
 .portfolio-risk section, .portfolio-risk-metrics { margin-block: var(--space-md); }
 .portfolio-risk h3 { margin-block-end: var(--space-xs); font-size: 0.95rem; }
 .portfolio-risk-note, .portfolio-risk small { color: var(--text-secondary); font-size: 0.8rem; }
+.portfolio-risk-coverage {
+    padding: var(--space-sm) var(--space-md);
+    border-inline-start: 0.25rem solid var(--accent-blue);
+    border-radius: var(--radius-sm);
+    background: var(--bg-input);
+}
+.portfolio-risk-coverage p { margin-block: 0; font-weight: 700; }
+.portfolio-risk-coverage ul { margin-block: var(--space-xs) 0; padding-inline-start: 1.25rem; }
 .portfolio-risk-metrics {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));

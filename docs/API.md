@@ -279,9 +279,11 @@ JWT の `ver` がアカウントのトークンバージョンと一致する間
 
 #### ポートフォリオのリスク分析と評価額履歴
 
+リスク応答の `requested_from_date` は選択期間の開始日、`from_date` と `to_date` は実際に使った観測期間です。価格データの開始日が、選択期間の開始から期間の10%を超えて遅い銘柄は時系列指標から除き、`excluded_holdings` と `coverage_notes` に示します。時系列指標は、除外した銘柄の評価額を合計から引いた残りで計算します。除外額が投資額の半分を超える場合、または対象が残らない場合は除外せず、期間が短い理由を `coverage_notes` に示します。HHI、実効保有数、ストレス分析、合計評価額は全保有銘柄を使います。
+
 | エンドポイント | パラメーターと応答 |
 |---|---|
-| `GET /user/{user_id}/lists/{list_id}/risk` | `period=1y`（既定）または `3y`。JST の集計日 `as_of`、観測期間・件数、現在の円換算合計、`metrics`、`holdings`、`stress`、`correlation`、`notes` を返します。 |
+| `GET /user/{user_id}/lists/{list_id}/risk` | `period=1y`（既定）または `3y`。JST の集計日 `as_of`、要求期間 `requested_from_date`、実際の観測期間・件数、`coverage_notes`、`excluded_holdings`、現在の円換算合計、`metrics`、`holdings`、`stress`、`correlation`、`notes` を返します。 |
 | `GET /user/{user_id}/lists/{list_id}/history` | `days=365`（既定、1〜1096）。当日を含む直近の暦日範囲を検索し、`list_id` と日付昇順の `history` を返します。各点は `date`（JST）、`total_value_jpy`、`cash_jpy`、`provisional` を持ちます。 |
 
 いずれも本人のセッション JWT または読み取り専用 API トークンが使えます。存在しないリスト、または他のユーザーが所有するリスト ID は `404` です。評価額履歴は保有銘柄すべてを評価できた通常の概要取得時と、18:30 JST 以降の日次処理で記録します。1リストについて同じ JST 日付の最後の記録を残し、海外市場や基準価額の更新時刻が異なるため各点を暫定値（`provisional: true`）として扱います。記録前の日付は空欄です。リストを削除すると履歴も削除されます。評価額の変化には株数・口数や現金の変更も含まれます。

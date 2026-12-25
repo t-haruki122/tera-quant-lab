@@ -77,10 +77,10 @@ stdio を使う場合は、Claude Desktop の PC にリポジトリと `uv` を�
 
 | 読み取り専用ツール | 応答の読み方 |
 |---|---|
-| `get_portfolio_risk(list_id=None, period="1y")` | `1y` または `3y` を指定します。ID の省略時はデフォルトリストを参照します。年率変動率、最大ドローダウン、過去分布の VaR、ベータ、集中度、単純感応度を返します。`top_correlations` は評価額上位15銘柄内で相関の絶対値が大きい組を最大12件返します。`holdings` は最大30件、`notes` は最大25件で、各省略件数も返します。 |
+| `get_portfolio_risk(list_id=None, period="1y")` | `1y` または `3y` を指定します。ID の省略時はデフォルトリストを参照します。年率変動率、最大ドローダウン、過去分布の VaR、ベータ、集中度、単純感応度を返します。`requested_from_date`、実際の観測期間、`coverage_notes`、`excluded_holdings` も含みます。`top_correlations` は評価額上位15銘柄内で相関の絶対値が大きい組を最大12件返します。`holdings` は最大30件、`notes` は最大25件で、各省略件数も返します。 |
 | `get_portfolio_history(list_id, days=365)` | 指定リストの評価額と現金を JST 日付順に返します。`days` は1〜1096。記録が120点を超える場合は両端を含む120点に間引き、`point_count` に間引く前の件数を返します。 |
 
-リスクの質問には `get_portfolio_risk` を使い、期間、`observation_count`、`data_source`、`notes` を添えて数値を中立的に説明します。リスク指標は現在の保有比率で過去の値動きをシミュレーションした参考値です。評価額履歴はその日に記録した暫定の円換算額で、株数・口数や現金の増減も反映します。 [リスク指標の計算方法](API.md#ポートフォリオのリスク分析と評価額履歴)
+リスクの質問には `get_portfolio_risk` を使い、期間、`observation_count`、`data_source`、`coverage_notes`、`excluded_holdings`、`notes` を添えて数値を中立的に説明します。リスク指標は現在の保有比率で過去の値動きをシミュレーションした参考値です。評価額履歴はその日に記録した暫定の円換算額で、株数・口数や現金の増減も反映します。 [リスク指標の計算方法](API.md#ポートフォリオのリスク分析と評価額履歴)
 
 ## 投資信託
 

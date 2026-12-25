@@ -25,6 +25,8 @@ MIN_OBSERVATIONS = 60
 MATRIX_LIMIT = 15
 MAX_FILL_DAYS = 3
 ANNUAL_DAYS = 252
+SHORT_HISTORY_RATIO = 0.1
+MAX_EXCLUDED_RATIO = 0.5
 BENCHMARKS = {"^N225": "JPY", "ACWI": "USD"}
 PROXIES = {
     "0331418A": ("ACWI", "USD"),
@@ -203,23 +205,42 @@ def analyze(
     positions: list[Position], sources: dict[str, PriceSource], prices: dict[str, Prices],
     total: float, start: date, end: date,
 ) -> dict:
-    # Preserve observed holding dates, including dates whose closes will be
-    # removed, so the existing fill and return alignment handle those gaps.
-    # Benchmarks do not set the calendar.
     active = [pos for pos in positions if pos.value is None or pos.value > 0]
-    days = sorted({day for pos in active for day in prices.get(sources[pos.symbol].symbol, {}) if start <= day <= end})
+    # Keep dates whose closes are filtered out below, so that the fill and return
+    # alignment handle those gaps. Benchmarks do not set the calendar.
+    observed_prices = prices
     quality = {symbol: filter_price_history(history) for symbol, history in prices.items()}
     prices = {symbol: result.prices for symbol, result in quality.items()}
     reports = {symbol: price_quality_notes(symbol, result, start, end) for symbol, result in quality.items()}
+    # One recent purchase must not shorten the window for every other holding.
+    tolerance = (end - start).days * SHORT_HISTORY_RATIO
+    first_dates = {}
+    for pos in active:
+        source = sources[pos.symbol]
+        usable = [day for day in prices.get(source.symbol, {}) if start <= day <= end]
+        if usable:
+            first_dates[pos.symbol] = min(usable)
+    short = [pos for pos in active if pos.symbol in first_dates
+             and (first_dates[pos.symbol] - start).days > tolerance]
+    invested = sum(pos.value or 0.0 for pos in positions)
+    short_value = sum(pos.value or 0.0 for pos in short)
+    remaining = [pos for pos in active if pos not in short]
+    # Without most of the portfolio the metrics would describe something else.
+    fallback = bool(short) and (not remaining or short_value > invested * MAX_EXCLUDED_RATIO)
+    excluded_positions = [] if fallback else short
+    included = [pos for pos in active if pos not in excluded_positions]
+    excluded_value = sum(pos.value or 0.0 for pos in excluded_positions)
+    metric_total = total - excluded_value
+    days = sorted({day for pos in included for day in observed_prices.get(sources[pos.symbol].symbol, {})
+                   if start <= day <= end})
     fx_notes = reports.get(USD_JPY_SYMBOL, (0, []))[1]
     fx = filled(prices.get(USD_JPY_SYMBOL, {}), days)
-    returns = [daily_returns(jpy_prices(sources[pos.symbol], prices, days, fx), days) for pos in active]
+    returns = [daily_returns(jpy_prices(sources[pos.symbol], prices, days, fx), days) for pos in included]
     valid = np.all(np.isfinite(returns), axis=0) if returns else np.zeros(max(len(days) - 1, 0), dtype=bool)
     indices = np.flatnonzero(valid)
     count = len(indices)
     covered = [days[index + 1] for index in indices]
     complete = all(pos.value is not None for pos in positions)
-    invested = sum(pos.value or 0.0 for pos in positions)
     hhi = sum(((pos.value or 0.0) / invested)**2 for pos in positions) if complete and invested > 0 else None
     metrics: dict = dict.fromkeys(("volatility_pct", "max_drawdown", "worst_day", "worst_month", "var_95_1d"))
     metrics.update(hhi=hhi, effective_holdings=1 / hhi if hhi else None,
@@ -235,8 +256,8 @@ def analyze(
             "data_source": source.label, "excluded_price_points": excluded,
             "data_notes": data_notes + fx_notes if source.currency == "USD" else data_notes,
         }
-    top = active[:MATRIX_LIMIT]
-    matrix = {"symbols": [pos.symbol for pos in top], "values": [], "omitted_count": max(0, len(active) - len(top))}
+    top = included[:MATRIX_LIMIT]
+    matrix = {"symbols": [pos.symbol for pos in top], "values": [], "omitted_count": max(0, len(included) - len(top))}
     holding_sources = {source.symbol for source in sources.values()}
     if any(source.currency == "USD" for source in sources.values()):
         holding_sources.add(USD_JPY_SYMBOL)
@@ -254,18 +275,18 @@ def analyze(
         aligned = np.asarray(returns)[:, valid]
         centered = aligned - aligned.mean(axis=1, keepdims=True)
         scale = sqrt(ANNUAL_DAYS / (count - 1)) * 100
-        for pos, row in zip(active, centered, strict=True):
+        for pos, row in zip(included, centered, strict=True):
             holdings[pos.symbol]["volatility_pct"] = float(np.linalg.norm(row) * scale)
         matrix["values"] = [[correlation(left, right) for right in centered[:MATRIX_LIMIT]]
                             for left in centered[:MATRIX_LIMIT]]
-        if complete and total > 0:
-            weights = np.asarray([(pos.value or 0.0) / total for pos in active])
+        if complete and metric_total > 0:
+            weights = np.asarray([(pos.value or 0.0) / metric_total for pos in included])
             portfolio = weights @ aligned
             deviations = weights @ centered
             variance = deviations @ deviations
             metrics["volatility_pct"] = float(sqrt(variance) * scale)
-            metrics.update(path_metrics(portfolio, covered, days[indices[0]], total))
-            for pos, weight, row in zip(active, weights, centered, strict=True):
+            metrics.update(path_metrics(portfolio, covered, days[indices[0]], metric_total))
+            for pos, weight, row in zip(included, weights, centered, strict=True):
                 holdings[pos.symbol]["risk_contribution_pct"] = (
                     float(weight * (row @ deviations) / variance * 100) if variance > 0 else None
                 )
@@ -275,8 +296,24 @@ def analyze(
                 )[valid])
                 for symbol, currency in BENCHMARKS.items()
             ]
+    excluded_holdings = [{"symbol": pos.symbol, "name": pos.name,
+                          "weight_pct": pos.value / total * 100 if pos.value is not None and total > 0 else None,
+                          "first_date": first_dates[pos.symbol]} for pos in excluded_positions]
+    excluded_holdings.sort(key=lambda item: (item["weight_pct"] is None, -(item["weight_pct"] or 0)))
+    coverage_notes = []
+    if fallback:
+        limiting = "、".join(f"{pos.symbol}（{first_dates[pos.symbol]}）" for pos in short)
+        coverage_notes.append(f"選択期間より計算期間が短くなっています。価格データの開始日が遅い銘柄: {limiting}。")
+    else:
+        for item in excluded_holdings:
+            weight = f"{item['weight_pct']:.1f}%" if item["weight_pct"] is not None else "比率不明"
+            coverage_notes.append(f"{item['symbol']}（{weight}）は価格データが {item['first_date']} からのため、"
+                                  "過去の値動きを使う指標から除いています。")
+    if not fallback and covered and (covered[0] - start).days > tolerance:
+        coverage_notes.append("選択期間より計算期間が短くなっています。")
     return {
         "total_value_jpy": total, "observation_count": count,
+        "requested_from_date": start, "excluded_holdings": excluded_holdings, "coverage_notes": coverage_notes,
         "from_date": covered[0] if covered else None, "to_date": covered[-1] if covered else None,
         "metrics": metrics, "holdings": list(holdings.values()),
         "stress": stress_results(positions, total),

@@ -77,6 +77,119 @@ def test_current_weight_risk_against_hand_calculations():
     assert result["correlation"]["values"][1] == pytest.approx([-0.5, 1.0])
 
 
+def test_short_history_is_excluded_from_time_series_but_not_portfolio_totals():
+    end = date(2026, 12, 24)
+    start_1y, start_3y = date(2025, 12, 24), date(2023, 12, 24)
+    days_1y = trading_days(261, start_1y)
+    days_3y = trading_days(783, start_3y)
+    full = risk.Position("FULL", "Full", "JPY", 900)
+    short = risk.Position("SHORT", "Short", "JPY", 100)
+    sources = {p.symbol: risk.PriceSource(p.symbol, "JPY", "real") for p in (full, short)}
+    prices_1y = {"FULL": levels(days_1y, [0.01, -0.005] * 130),
+                 "SHORT": levels(days_1y[40:], [0.03, -0.02] * 110)}
+    prices_3y = {"FULL": levels(days_3y, [0.01, -0.005] * 391),
+                 "SHORT": levels(days_3y[40:], [0.03, -0.02] * 371)}
+
+    one_year = risk.analyze([full, short], sources, prices_1y, 1200, start_1y, end)
+    three_year = risk.analyze([full, short], sources, prices_3y, 1200, start_3y, end)
+    baseline = risk.analyze([full], {"FULL": sources["FULL"]}, {"FULL": prices_1y["FULL"]}, 1100, start_1y, end)
+
+    assert one_year["observation_count"] != three_year["observation_count"]
+    assert one_year["from_date"] != three_year["from_date"]
+    for key in ("volatility_pct", "max_drawdown", "worst_day", "worst_month", "var_95_1d", "benchmarks"):
+        assert one_year["metrics"][key] == baseline["metrics"][key]
+    assert one_year["from_date"] == baseline["from_date"]
+    assert one_year["holdings"][0]["risk_contribution_pct"] == pytest.approx(100)
+    assert one_year["holdings"][1]["value_jpy"] == 100
+    assert one_year["holdings"][1]["weight_pct"] == pytest.approx(100 / 1200 * 100)
+    assert one_year["holdings"][1]["volatility_pct"] is None
+    assert one_year["holdings"][1]["risk_contribution_pct"] is None
+    assert one_year["excluded_holdings"] == [{"symbol": "SHORT", "name": "Short", "weight_pct": pytest.approx(100 / 1200 * 100),
+                                               "first_date": days_1y[40]}]
+    assert "SHORT" in one_year["coverage_notes"][0] and str(days_1y[40]) in one_year["coverage_notes"][0]
+    assert one_year["metrics"]["var_95_1d"]["loss_jpy"] == baseline["metrics"]["var_95_1d"]["loss_jpy"]
+    assert one_year["total_value_jpy"] == 1200
+    assert one_year["metrics"]["hhi"] == pytest.approx(0.9**2 + 0.1**2)
+    assert one_year["stress"] == risk.stress_results([full, short], 1200)
+
+
+def test_short_history_fallback_for_majority_and_all_holdings():
+    start = date(2025, 1, 1)
+    end = date(2026, 1, 1)
+    days = trading_days(261, start)
+    late = days[30:]
+    positions = [risk.Position("A", "A", "JPY", 600), risk.Position("B", "B", "JPY", 400)]
+    sources = {p.symbol: risk.PriceSource(p.symbol, "JPY", "real") for p in positions}
+    prices = {"A": levels(late, [0.01, -0.01] * 115), "B": levels(days, [0.01, -0.01] * 130)}
+    result = risk.analyze(positions, sources, prices, 1000, start, end)
+    assert result["excluded_holdings"] == []
+    assert result["observation_count"] == 230
+    assert "A" in result["coverage_notes"][0] and str(late[0]) in result["coverage_notes"][0]
+
+    all_short = {"A": levels(late, [0.01, -0.01] * 115),
+                 "B": levels(late, [-0.01, 0.01] * 115)}
+    every = risk.analyze(positions, sources, all_short, 1000, start, end)
+    assert every["excluded_holdings"] == []
+    assert every["observation_count"] == 230
+    assert len(every["coverage_notes"]) == 1
+
+
+def test_no_price_history_is_not_classified_as_short():
+    start = date(2025, 1, 1)
+    days = trading_days(65, start)
+    positions = [risk.Position("A", "A", "JPY", 100), risk.Position("B", "B", "JPY", 100)]
+    sources = {p.symbol: risk.PriceSource(p.symbol, "JPY", "real") for p in positions}
+    result = risk.analyze(positions, sources, {"A": levels(days, [0.01, -0.01] * 32), "B": {}}, 200, start, days[-1])
+    assert result["excluded_holdings"] == []
+    assert result["coverage_notes"] == []
+    assert result["observation_count"] == 0
+
+
+def test_short_history_tolerance_boundary_is_inclusive_then_excludes_next_day():
+    start = date(2025, 1, 6)
+    end = start + timedelta(days=100)
+    days = trading_days(60, start)
+    assert days[8] == start + timedelta(days=10)
+    common = risk.Position("COMMON", "Common", "JPY", 900)
+    boundary = risk.Position("BOUNDARY", "Boundary", "JPY", 100)
+    sources = {p.symbol: risk.PriceSource(p.symbol, "JPY", "real") for p in (common, boundary)}
+    prices = {"COMMON": levels(days, [0.01] * 59),
+              "BOUNDARY": levels(days[8:], [0.02] * 51)}
+    included = risk.analyze([common, boundary], sources, prices, 1000, start, end)
+    assert included["excluded_holdings"] == []
+    sources["BOUNDARY"] = risk.PriceSource("LATER", "JPY", "real")
+    prices["LATER"] = levels([start + timedelta(days=11), *days[10:]], [0.02] * 50)
+    excluded = risk.analyze([common, boundary], sources, prices, 1000, start, end)
+    assert excluded["excluded_holdings"][0]["first_date"] == start + timedelta(days=11)
+
+
+@pytest.mark.parametrize("unknown", ["FULL", "SHORT"])
+def test_short_history_with_an_unknown_value_still_returns_a_result(unknown):
+    start = date(2025, 1, 6)
+    days = trading_days(200, start)
+    positions = [risk.Position(symbol, symbol, "JPY", None if symbol == unknown else 100) for symbol in ("FULL", "SHORT")]
+    sources = {p.symbol: risk.PriceSource(p.symbol, "JPY", "real") for p in positions}
+    changes = [0.01, -0.01] * 100
+    prices = {"FULL": levels(days, changes[:199]), "SHORT": levels(days[60:], changes[:139])}
+    result = risk.analyze(positions, sources, prices, 100, start, days[-1])
+    assert result["metrics"]["volatility_pct"] is None
+    assert result["coverage_notes"]
+    if unknown == "SHORT":
+        assert result["excluded_holdings"][0]["weight_pct"] is None
+        assert "SHORT（比率不明）" in result["coverage_notes"][0]
+        assert result["observation_count"] == 199
+
+
+def test_nothing_short_keeps_metrics_and_has_empty_coverage():
+    days = trading_days(65)
+    position = risk.Position("A", "A", "JPY", 100)
+    source = risk.PriceSource("A", "JPY", "real")
+    result = risk.analyze([position], {"A": source}, {"A": levels(days, [0.01, -0.01] * 32)}, 100, days[0], days[-1])
+    assert result["coverage_notes"] == []
+    assert result["excluded_holdings"] == []
+    assert result["observation_count"] == 64
+
+
 def test_dates_fill_up_to_three_calendar_days_and_aligned_returns_minimum():
     start = date(2025, 9, 1)
     offsets = [0, 1, 3, 4, 7, 8]
