@@ -48,8 +48,8 @@ def test_warmer_deduplicates_symbols_caps_concurrency_and_backs_off(monkeypatch,
             finally:
                 active -= 1
 
-        monkeypatch.setattr(cache_warmer, "refresh_quote", refresh)
-        monkeypatch.setattr(cache_warmer, "refresh_exchange_rate", refresh)
+        monkeypatch.setattr(cache_warmer, "get_current_price", refresh)
+        monkeypatch.setattr(cache_warmer, "get_exchange_rate", refresh)
         await cache_warmer.warm_cache_once(2)
         assert started == ["AAA", "BBB", "CCC", "DDD", "USDJPY=X"]
         assert peak == 2
@@ -142,8 +142,8 @@ def test_cancelling_active_cycle_drains_inflight_refresh_and_skips_remaining_wor
             started.set()
             await finish.wait()
 
-        monkeypatch.setattr(cache_warmer, "refresh_quote", refresh)
-        monkeypatch.setattr(cache_warmer, "refresh_exchange_rate", refresh)
+        monkeypatch.setattr(cache_warmer, "get_current_price", refresh)
+        monkeypatch.setattr(cache_warmer, "get_exchange_rate", refresh)
         task = asyncio.create_task(cache_warmer.warm_cache_periodically(30, 1))
         await asyncio.wait_for(started.wait(), timeout=2)
         task.cancel()

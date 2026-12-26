@@ -102,6 +102,14 @@ class StockPrice(SymbolMixin, Base):
     )
 
 
+class ProviderCache(Base):
+    __tablename__ = "provider_cache"
+    kind: Mapped[str] = mapped_column(String(32), primary_key=True)
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    cached_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=to_db, index=True)
+
+
 class Financial(SymbolMixin, Base):
     """財務情報"""
     __tablename__ = "financials"

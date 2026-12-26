@@ -43,6 +43,7 @@ class RequestLimiter:
         self._sleep = sleep
         self._lock = asyncio.Lock()
         self._requests: deque[float] = deque()
+        self._next_start = 0.0
 
     @asynccontextmanager
     async def slot(self, maximum: int, before_request: BeforeRequest | None):
@@ -51,12 +52,17 @@ class RequestLimiter:
                 now = self._clock()
                 while self._requests and now - self._requests[0] > 60:
                     self._requests.popleft()
-                if len(self._requests) < maximum:
+                wait = max(0.0, self._next_start - now)
+                if len(self._requests) >= maximum:
+                    wait = max(wait, self._requests[0] + 60.001 - now)
+                if wait <= 0:
                     break
-                await self._sleep(self._requests[0] + 60.001 - now)
+                await self._sleep(wait)
             if before_request is not None:
                 await before_request()
-            self._requests.append(self._clock())
+            started = self._clock()
+            self._requests.append(started)
+            self._next_start = started + 60 / maximum
             yield
 
 
@@ -141,7 +147,8 @@ class JQuantsClient:
                             )
                         raise JQuantsRequestError("J-Quants がリクエストを拒否しました (400)", outside_window=outside_window)
                     if status == 429:
-                        delay = 120
+                        # Repeated overuse can block the account for about five minutes.
+                        delay = 120 if attempt == 0 else 360
                         error = JQuantsError("J-Quants のリクエスト上限に達しました (429)")
                     elif 500 <= status < 600:
                         error = JQuantsError(f"J-Quants でサーバーエラーが発生しました ({status})")

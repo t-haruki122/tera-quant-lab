@@ -117,7 +117,6 @@ async def cached_snapshots(list_id: int, db: AsyncSession, *, holdings_only: boo
         query = query.where(UserListItem.shares > 0)
     rows = await db.execute(query)
     settings = get_settings()
-    quote_window = CacheWindow(settings.cache_ttl_current_price)
     detail_window = CacheWindow(settings.cache_ttl_history)
     fund_window = CacheWindow(fund_service.FUND_TTL_SECONDS)
     snapshots = []
@@ -126,7 +125,7 @@ async def cached_snapshots(list_id: int, db: AsyncSession, *, holdings_only: boo
             data = fund_service.cached_fund(nav, fund_window) if nav else None
             snapshots.append(fund_service.snapshot(symbol, data, pending=data is None))
             continue
-        quote = {**stock_service.cached_quote(q), **quote_window.metadata(q.cached_at)} if q else None
+        quote = {**stock_service.cached_quote(q), **CacheWindow(settings.cache_ttl_current_price, symbol).metadata(q.cached_at)} if q else None
         if symbol == USD_JPY_SYMBOL:
             quote = await stock_service.read_cached_usd_jpy_quote(db) or quote
         snapshots.append(snapshot_fields(

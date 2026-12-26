@@ -112,7 +112,7 @@ def test_oldest_first_resume_daily_refresh_and_disc_no_correction(configured, as
         fetched.clear()
         short_window[0] += timedelta(days=3)
         assert await jq.sync_jquants(configured) is jq.SyncResult.COMPLETE
-        assert fetched == [END + timedelta(days=3)] and masters == 2
+        assert fetched == [END + timedelta(days=3)] and masters == 1
         await engine.dispose()
 
     asyncio.run(scenario())

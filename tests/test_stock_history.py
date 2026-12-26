@@ -26,6 +26,7 @@ def test_aggregated_indicators_warmup_trimming_and_cache(monkeypatch, async_db, 
         assert from_date == (datetime(2024, 1, 1) - timedelta(days=lookback)).strftime("%Y-%m-%d")
         # Daily records with a trend and varying week/month lengths distinguish
         # SMA of aggregated closes from an SMA calculated on the daily source.
+        to_date = to_date or utcnow().date().isoformat()
         rows = [dict(date=date.strftime("%Y-%m-%d"), open=i + 10, high=i + 12, low=i + 9,
                      close=i + 11, volume=100) for i, date in enumerate(pd.date_range(from_date, to_date, freq="B"))]
         fetched.extend(rows)
@@ -46,7 +47,7 @@ def test_aggregated_indicators_warmup_trimming_and_cache(monkeypatch, async_db, 
         assert all(result == results[0] for result in results)
         fake.assert_called_once()
         result = results[0]
-        aggregated = stock_service._aggregate_history(fetched, interval)
+        aggregated = stock_service._aggregate_history([bar for bar in fetched if bar["date"] <= end], interval)
         closes = [row["close"] for row in aggregated]
         # Independent explicit expectations for all returned SMA windows.
         for row in result["history"]:
@@ -81,7 +82,7 @@ def test_different_history_interval_keys_do_not_coalesce(monkeypatch, async_db):
     async def external(method, symbol, start, end, interval):
         calls.append(start)
         await asyncio.sleep(.01)
-        return []
+        return [{"date": "2024-01-15", "close": 10}]
 
     monkeypatch.setattr(stock_service, "fetch", external)
 
@@ -194,6 +195,7 @@ def test_financial_endpoints_use_statement_currency_and_cache_it(
     assert current.json()["currency"] == expected
     assert current.json()["revenue"] == info["totalRevenue"]
     assert client.get(path).json() == current.json()
+    # The statement and the summary share one download of the company information.
     assert ticker.call_count == 2
 
 
@@ -223,7 +225,9 @@ def test_missing_financial_currency_falls_back_to_cached_profile_then_quote(clie
         assert current.status_code == 200 and current.json()["currency"] == currency
         history = client.get(f"{path}/history")
         assert history.status_code == 200 and history.json()["currency"] == currency
-    assert [call.args for call in ticker.call_args_list] == [("7203.T",), ("EUR-STOCK",)]
+    assert [call.args for call in ticker.call_args_list] == [
+        ("7203.T",), ("7203.T",), ("EUR-STOCK",), ("EUR-STOCK",),
+    ]
 
     current = client.get("/stock/NEW/financials")
     assert current.status_code == 200 and current.json()["currency"] == "GBP"

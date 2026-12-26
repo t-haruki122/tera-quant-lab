@@ -94,10 +94,10 @@ async def _lookup(source: str, symbol: str, operation: Awaitable[dict]) -> dict:
 async def get_market_overview(db: AsyncSession, *, cached: bool) -> dict:
     settings = get_settings()
     if cached:
-        quote_window = CacheWindow(settings.cache_ttl_current_price)
-        history_window = CacheWindow(settings.cache_ttl_history)
         indicators = [
-            await _cached_indicator(indicator, db, quote_window, history_window)
+            await _cached_indicator(indicator, db,
+                                    CacheWindow(settings.cache_ttl_current_price, indicator.symbol),
+                                    CacheWindow(settings.cache_ttl_history, indicator.symbol))
             for indicator in INDICATORS
         ]
     else:

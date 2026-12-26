@@ -1,17 +1,24 @@
 """yfinance ラッパークライアント"""
 
+import copy
 import logging
 import math
+import time
+import weakref
+from collections import OrderedDict
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from typing import Any, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pandas as pd
 import yfinance as yf
+from yfinance import const
+from yfinance.data import YfData
 
 from app.clients.errors import classify, external_call
-from app.exceptions import SymbolNotFoundError
+from app.exceptions import RateLimitError, SymbolNotFoundError
 from app.market_indicators import BY_SYMBOL
 from app.timeutil import utc_iso
 from app.validation import currency_code
@@ -21,7 +28,59 @@ if hasattr(yf, "config"):
     yf.config.debug.hide_exceptions = False
 
 logger = logging.getLogger("app.external.yfinance")
-_download_lock = Lock()
+_info_cache: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+_info_locks: weakref.WeakValueDictionary[str, Lock] = weakref.WeakValueDictionary()
+_info_guard = Lock()
+_gate_slots = BoundedSemaphore(2)
+_gate_lock = Lock()
+_gate_next = 0.0
+_cooldown_until = 0.0
+_cooldown_seconds = 900.0
+
+
+@contextmanager
+def _yahoo_operation():
+    """At most two operations at once, evenly started, and none after a 429 until the cooldown ends."""
+    global _gate_next, _cooldown_until, _cooldown_seconds
+    with _gate_slots:
+        with _gate_lock:
+            now = time.monotonic()
+            if now < _cooldown_until:
+                raise RateLimitError("Yahoo Finance cooldown is active")
+            delay = max(0.0, _gate_next - now)
+            _gate_next = now + delay + 0.25
+        if delay:
+            time.sleep(delay)
+        try:
+            yield
+        except Exception as error:
+            # yfinance raises its own types here. external_call maps them only later.
+            if isinstance(classify(error, ""), RateLimitError):
+                with _gate_lock:
+                    now = time.monotonic()
+                    # The other running operation may have opened this cooldown already.
+                    if now >= _cooldown_until:
+                        _cooldown_until = now + _cooldown_seconds
+                        logger.warning("Yahoo Finance rate limit: pausing requests for %d seconds", _cooldown_seconds)
+                        _cooldown_seconds = min(7200.0, _cooldown_seconds * 2)
+            raise
+        with _gate_lock:
+            if time.monotonic() >= _cooldown_until:
+                _cooldown_seconds = 900.0
+
+
+def _network(call):
+    with _yahoo_operation():
+        return call()
+
+
+def _reset_state() -> None:
+    global _gate_next, _cooldown_until, _cooldown_seconds
+    with _info_guard:
+        _info_cache.clear()
+        _info_locks.clear()
+    with _gate_lock:
+        _gate_next, _cooldown_until, _cooldown_seconds = 0.0, 0.0, 900.0
 
 
 def _finite_history_value(value: Any) -> float | None:
@@ -69,38 +128,77 @@ def _market_time_fields(info: dict[str, Any]) -> dict[str, str]:
 class YFinanceClient:
     """yfinanceライブラリを使用した株価・財務データ取得クライアント"""
 
+    def _info(self, symbol: str, *, fresh: bool = False) -> dict[str, Any]:
+        key = symbol.upper()
+        with _info_guard:
+            lock = _info_locks.setdefault(key, Lock())
+        with lock:
+            with _info_guard:
+                cached = _info_cache.get(key)
+                if not fresh and cached and time.monotonic() - cached[0] < 600:
+                    _info_cache.move_to_end(key)
+                    return copy.deepcopy(cached[1])
+            info = _network(lambda: yf.Ticker(key).info)
+            if isinstance(info, dict) and info:
+                with _info_guard:
+                    _info_cache[key] = (time.monotonic(), copy.deepcopy(info))
+                    _info_cache.move_to_end(key)
+                    while len(_info_cache) > 256:
+                        _info_cache.popitem(last=False)
+                return copy.deepcopy(info)
+            return info if isinstance(info, dict) else {}
+
+    def _quotes(self, symbols: tuple[str, ...]) -> dict[str, dict[str, Any]]:
+        result: dict[str, dict[str, Any]] = {}
+        succeeded = False
+        for offset in range(0, len(symbols), 100):
+            chunk = symbols[offset:offset + 100]
+            try:
+                rows = _network(lambda chunk=chunk: YfData().get_raw_json(
+                    f"{const._QUERY1_URL_}/v7/finance/quote?",
+                    params={"symbols": ",".join(chunk), "formatted": "false"},
+                )["quoteResponse"]["result"])
+            except Exception as error:
+                if isinstance(error, (AttributeError, KeyError, TypeError)):
+                    logger.warning("Yahoo Finance quote response shape changed")
+                    continue
+                mapped = classify(error, chunk[0] if chunk else "")
+                if isinstance(mapped, RateLimitError):
+                    raise mapped from error
+                if not succeeded and offset + 100 >= len(symbols):
+                    raise mapped from error
+                logger.warning("Yahoo Finance quote chunk failed")
+                continue
+            succeeded = True
+            for row in rows:
+                if not isinstance(row, dict) or not isinstance(row.get("symbol"), str):
+                    continue
+                result[row["symbol"].upper()] = row
+        return result
+
     def get_batch_closes(self, symbols: tuple[str, ...]) -> dict[str, float]:
-        """One download attempt. A partial result is usable until the next batch."""
-        try:
-            with _download_lock:
-                frame = yf.download(list(symbols), period="5d", threads=False, progress=False,
-                                    auto_adjust=False, group_by="column", timeout=5)
-        except Exception as error:
-            mapped = classify(error, symbols[0])
-            if mapped is error:
-                raise
-            raise mapped from error
-        if frame is None or frame.empty or "Close" not in frame.columns:
-            return {}
-        closes = frame["Close"]
-        if isinstance(closes, pd.Series):
-            closes = closes.to_frame(name=symbols[0])
+        """Latest prices with one request per 100 symbols. The result can be partial."""
+        quotes = self._quotes(symbols)
+        oldest = time.time() - 7 * 86400
         result = {}
         for symbol in symbols:
-            if symbol in closes.columns:
-                for raw_value in reversed(closes[symbol].tolist()):
-                    value = _finite_history_value(raw_value)
-                    if value is not None and value > 0:
-                        result[symbol] = value
-                        break
+            row = quotes.get(symbol.upper(), {})
+            traded_at = _finite_history_value(row.get("regularMarketTime"))
+            if traded_at is not None and traded_at < oldest:
+                continue  # Suspended or delisted.
+            for field in ("regularMarketPrice", "regularMarketPreviousClose"):
+                value = _finite_history_value(row.get(field))
+                if value is not None and value > 0:
+                    result[symbol] = value
+                    break
         return result
 
     @external_call
     def get_annual_valuation_statements(self, symbol: str) -> dict[str, Any]:
         ticker = yf.Ticker(symbol)
-        info = ticker.info
-        income = ticker.financials
-        balance = ticker.balance_sheet
+        info = self._info(symbol)
+        income = _network(lambda: ticker.financials)
+        balance = _network(lambda: ticker.balance_sheet)
 
         def amount(frame, column, *labels):
             if column not in frame.columns:
@@ -141,10 +239,10 @@ class YFinanceClient:
 
     @external_call
     def search_symbols(self, query: str) -> list[dict[str, Any]]:
-        return yf.Search(
+        return _network(lambda: yf.Search(
             query, max_results=20, news_count=0, lists_count=0, include_cb=False,
             enable_fuzzy_query=True, recommended=0, timeout=5,
-        ).quotes
+        ).quotes)
 
     @external_call
     def get_current_price(self, symbol: str) -> dict[str, Any]:
@@ -155,8 +253,12 @@ class YFinanceClient:
             {"symbol": str, "price": float, "timestamp": str}
         """
         logger.info("External API call: yfinance get_current_price symbol=%s", symbol.upper())
-        ticker = yf.Ticker(symbol)
-        info = ticker.info
+        info = self._quotes((symbol,)).get(symbol.upper())
+        if info is None or not any(
+            (value := _finite_history_value(info.get(field))) is not None and value > 0
+            for field in ("regularMarketPrice", "regularMarketPreviousClose")
+        ):
+            info = self._info(symbol, fresh=True)
         # 価格を取得（複数のフィールドをフォールバック）
         current = _finite_history_value(info.get("currentPrice"))
         if current is None:
@@ -186,8 +288,10 @@ class YFinanceClient:
             {"pair": str, "rate": float, "timestamp": str}
         """
         logger.info("External API call: yfinance get_exchange_rate pair=%s", pair.upper())
-        ticker = yf.Ticker(pair)
-        info = ticker.info
+        info = self._quotes((pair,)).get(pair.upper())
+        if info is None or (_finite_history_value(info.get("regularMarketPrice")) is None and
+                            _finite_history_value(info.get("regularMarketPreviousClose")) is None):
+            info = self._info(pair, fresh=True)
         # ask, bid, regularMarketPrice などから価格を取得
         current = _finite_history_value(info.get("regularMarketPrice"))
         previous = _previous_close(info)
@@ -195,7 +299,8 @@ class YFinanceClient:
 
         # yfinanceの仕様変更でinfoから取れない場合
         if rate is None:
-            hist = ticker.history(period="1d")
+            ticker = yf.Ticker(pair)
+            hist = _network(lambda: ticker.history(period="1d"))
             if not hist.empty:
                 rate = _finite_history_value(hist["Close"].iloc[-1])
         if rate is None:
@@ -249,7 +354,7 @@ class YFinanceClient:
                 kwargs["end"] = (last_day + timedelta(days=1)).isoformat()
         if not start_date and not end_date:
             kwargs["period"] = "1mo"
-        hist = ticker.history(**kwargs)
+        hist = _network(lambda: ticker.history(**kwargs))
         if hist.empty:
             raise SymbolNotFoundError(symbol)
         records = []
@@ -284,8 +389,7 @@ class YFinanceClient:
              "eps": float, "pe_ratio": float}
         """
         logger.info("External API call: yfinance get_financials symbol=%s", symbol.upper())
-        ticker = yf.Ticker(symbol)
-        info = ticker.info
+        info = self._info(symbol)
         if not info or info.get("quoteType") is None:
             raise SymbolNotFoundError(symbol)
         return {
@@ -313,10 +417,10 @@ class YFinanceClient:
             limit,
         )
         ticker = yf.Ticker(symbol)
-        info = ticker.info
+        info = self._info(symbol)
         if not info or info.get("quoteType") is None:
             raise SymbolNotFoundError(symbol)
-        financials = ticker.financials
+        financials = _network(lambda: ticker.financials)
         if financials is None or financials.empty:
             raise SymbolNotFoundError(symbol)
         entries: list[dict[str, Any]] = []
@@ -387,10 +491,10 @@ class YFinanceClient:
             limit,
         )
         ticker = yf.Ticker(symbol)
-        info = ticker.info
+        info = self._info(symbol)
         if not info or info.get("quoteType") is None:
             raise SymbolNotFoundError(symbol)
-        all_dividends = ticker.dividends
+        all_dividends = _network(lambda: ticker.dividends)
         if all_dividends is None or all_dividends.empty:
             raise SymbolNotFoundError(symbol)
         all_dividends = all_dividends.sort_index()
@@ -405,13 +509,13 @@ class YFinanceClient:
         last_year = years[-1]
         history_start = f"{first_year}-01-01"
         history_end = f"{last_year + 1}-01-10"
-        price_hist = ticker.history(
+        price_hist = _network(lambda: ticker.history(
             start=history_start,
             end=history_end,
             interval="1d",
             auto_adjust=False,
             actions=False,
-        )
+        ))
         year_end_close_by_year: dict[int, float] = {}
         if price_hist is not None and not price_hist.empty:
             try:
@@ -457,8 +561,7 @@ class YFinanceClient:
              "website": str, "country": str}
         """
         logger.info("External API call: yfinance get_company_profile symbol=%s", symbol.upper())
-        ticker = yf.Ticker(symbol)
-        info = ticker.info
+        info = self._info(symbol)
         if not info or info.get("quoteType") is None:
             raise SymbolNotFoundError(symbol)
         return {
@@ -485,8 +588,7 @@ class YFinanceClient:
              "mix_index": float, "profit_margin": float, "debt_to_equity": float}
         """
         logger.info("External API call: yfinance get_indicators symbol=%s", symbol.upper())
-        ticker = yf.Ticker(symbol)
-        info = ticker.info
+        info = self._info(symbol)
         if not info or info.get("quoteType") is None:
             raise SymbolNotFoundError(symbol)
         roe = info.get("returnOnEquity")

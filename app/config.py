@@ -53,16 +53,16 @@ class Settings(BaseSettings):
     rate_limit_data_window_seconds: int = Field(default=60, gt=0)
     history_max_span_years: int = Field(default=20, ge=1, le=9999)
 
-    cache_retention_days: int = Field(default=30, gt=0)
-    cache_stale_max_days: int = Field(default=7, ge=0)
+    cache_retention_days: int = Field(default=180, gt=0)
+    cache_stale_max_days: int = Field(default=30, ge=0)
     cache_warm_enabled: bool = False
-    cache_warm_interval_minutes: int = Field(default=30, gt=0)
+    cache_warm_interval_minutes: int = Field(default=60, gt=0)
     cache_warm_concurrency: int = Field(default=2, gt=0)
     symbol_directory_enabled: bool = True
     symbol_directory_max_age_days: int = Field(default=7, gt=0)
     jquants_api_key: SecretStr | None = None
     jquants_enabled: bool = True
-    jquants_requests_per_minute: int = Field(default=5, gt=0)
+    jquants_requests_per_minute: int = Field(default=4, gt=0)
     jquants_base_url: str = "https://api.jquants.com/v2"
     jquants_history_years: int = Field(default=2, ge=1, le=20)
     jquants_delay_weeks: int = Field(default=12, ge=0, le=52)
@@ -76,10 +76,10 @@ class Settings(BaseSettings):
     stats_flush_seconds: float = Field(default=60, gt=0, allow_inf_nan=False)
 
     # Cache TTL (seconds)
-    cache_ttl_current_price: int = 60        # 1分
+    cache_ttl_current_price: int = 900       # 15分
     cache_ttl_history: int = 86400           # 1日
     cache_ttl_financials: int = 7776000      # 約90日（四半期）
-    cache_ttl_news: int = 600                # 10分
+    cache_ttl_news: int = 3600               # 1時間
     news_period: str = "30d"
 
     # Server

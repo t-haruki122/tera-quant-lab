@@ -114,7 +114,8 @@ def test_history_macd_and_bollinger_against_reference(client, monkeypatch, inter
     fetched = []
 
     def history(symbol, from_date, to_date, source):
-        assert symbol == "TEST" and source == "1d" and to_date == end
+        assert symbol == "TEST" and source == "1d"
+        assert to_date is None if use_start else to_date == end
         assert (from_date is not None and from_date < start) if use_start else from_date is None
         days = pd.date_range(from_date or "2023-05-01", end, freq="B")
         for i, day in enumerate(days):

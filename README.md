@@ -112,7 +112,7 @@ J-Quants の無料プランに登録し、ダッシュボードで API キーを
 | --- | --- | --- |
 | `JQUANTS_API_KEY` | 空欄 | API キー。空欄なら同期とデータの読み取りは無効 |
 | `JQUANTS_ENABLED` | `true` | キー設定済みの環境で有効化 |
-| `JQUANTS_REQUESTS_PER_MINUTE` | `5` | 連続する60秒間に送る最大リクエスト数 |
+| `JQUANTS_REQUESTS_PER_MINUTE` | `4` | 連続する60秒間に送る最大リクエスト数 |
 | `JQUANTS_BASE_URL` | `https://api.jquants.com/v2` | 接続先。テスト用に変更可能 |
 | `JQUANTS_HISTORY_YEARS` | `2` | 初回同期で遡る年数 |
 | `JQUANTS_DELAY_WEEKS` | `12` | 同期対象の終了日を当日から遡る週数 |
@@ -146,11 +146,11 @@ J-Quants の無料プランに登録し、ダッシュボードで API キーを
 
 モデル変更時のリビジョン作成: `uv run alembic revision --autogenerate -m "変更内容"`
 
-`CACHE_RETENTION_DAYS`（既定30日）はキャッシュ保持期間の下限です。テーブルごとに、この設定と「そのテーブルで最長のTTL + `CACHE_STALE_MAX_DAYS`」の長い方を適用します。たとえば既定の財務キャッシュは97日間保持します。期限を過ぎたキャッシュは起動時と書き込み時（プロセス内で最大1時間に1回）に削除します。ユーザー関連テーブルは削除対象に含みません。
+`CACHE_RETENTION_DAYS`（既定180日）はキャッシュ保持期間の下限です。テーブルごとに、この設定と「そのテーブルで最長のTTL + `CACHE_STALE_MAX_DAYS`」の長い方を適用します。期限を過ぎたキャッシュは起動時と書き込み時（プロセス内で最大1時間に1回）に削除します。ユーザー関連テーブルは削除対象に含みません。
 
-データ提供元からの取得に失敗した場合、TTLを過ぎてから `CACHE_STALE_MAX_DAYS`（既定7日、0で無効）以内の保存済みデータを `stale: true` と取得日時 `cached_at` 付きで返します。為替の最終取得レートはSQLiteに保存し、再起動後も参照できます。同時取得の共有はプロセス内に限られます。
+株価は15分、ニュースは1時間キャッシュします。市場が閉まっている間（夜間と週末）は、株価と日足履歴を取得し直しません。データ提供元からの取得に失敗した場合、TTLを過ぎてから `CACHE_STALE_MAX_DAYS`（既定30日、0で無効）以内の保存済みデータを `stale: true` と取得日時 `cached_at` 付きで返します。為替の最終取得レートはSQLiteに保存し、再起動後も参照できます。同時取得の共有はプロセス内に限られます。
 
-`CACHE_WARM_ENABLED=true` で、全ユーザーのウォッチリストに登録された銘柄の株価・基準価額とUSD/JPYをバックグラウンドで更新できます。既定は無効で、有効時は `CACHE_WARM_INTERVAL_MINUTES`（既定30分）ごとに最大 `CACHE_WARM_CONCURRENCY`（既定2件）を並行更新します。提供元のレート制限に達した場合は次の更新まで待機します。
+`CACHE_WARM_ENABLED=true` で、全ユーザーのウォッチリストに登録された銘柄の株価・基準価額とUSD/JPYをバックグラウンドで更新できます。既定は無効で、有効時は `CACHE_WARM_INTERVAL_MINUTES`（既定60分）ごとに最大 `CACHE_WARM_CONCURRENCY`（既定2件）を並行更新します。提供元のレート制限に達した場合はその回を止め、次の更新まで待機します。
 
 銘柄検索のディレクトリには、個人利用向けに実行時に取得する JPX 上場銘柄一覧と Nasdaq Trader Symbol Directory を使います。銘柄一覧はリポジトリに同梱していません。`SYMBOL_DIRECTORY_ENABLED`（既定 `true`）の場合、起動時に未取得または `SYMBOL_DIRECTORY_MAX_AGE_DAYS`（既定7日）を過ぎた市場をバックグラウンドで更新します。手動更新と設定の詳細はデプロイガイドを参照してください。 [docs/DEPLOY.md](docs/DEPLOY.md)
 

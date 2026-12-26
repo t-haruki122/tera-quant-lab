@@ -52,6 +52,8 @@ def test_yfinance_mapping_and_bounded_retries(monkeypatch, failure, expected, at
     ticker = Mock(side_effect=failure)
     sleep = Mock()
     monkeypatch.setattr(yfinance_client.yf, "Ticker", ticker)
+    monkeypatch.setattr(YFinanceClient, "_quotes", lambda self, symbols: {})
+    monkeypatch.setattr(yfinance_client, "_network", lambda call: call())
     monkeypatch.setattr(errors.time, "sleep", sleep)
     with pytest.raises(expected):
         YFinanceClient().get_current_price("aapl")
@@ -84,6 +86,8 @@ def test_transient_retry_can_recover_and_wrapped_http_errors_are_not_network_err
     ticker = Mock(side_effect=[requests.Timeout("once"), SimpleNamespace(info={"currentPrice": 1})])
     sleep = Mock()
     monkeypatch.setattr(yfinance_client.yf, "Ticker", ticker)
+    monkeypatch.setattr(YFinanceClient, "_quotes", lambda self, symbols: {})
+    monkeypatch.setattr(yfinance_client, "_network", lambda call: call())
     monkeypatch.setattr(errors.time, "sleep", sleep)
     assert YFinanceClient().get_current_price("aapl")["symbol"] == "AAPL"
     assert ticker.call_count == 2 and sleep.call_count == 1
@@ -113,6 +117,7 @@ def test_news_feed_http_status_is_not_mistaken_for_empty_data(monkeypatch, statu
 
 def test_yfinance_and_news_no_data_are_404(monkeypatch):
     monkeypatch.setattr(yfinance_client.yf, "Ticker", lambda symbol: SimpleNamespace(info={}, history=lambda **kw: pd.DataFrame()))
+    monkeypatch.setattr(YFinanceClient, "_quotes", lambda self, symbols: {})
     for method in ("get_current_price", "get_exchange_rate", "get_history", "get_financials",
                    "get_financial_history", "get_dividend_history", "get_company_profile", "get_indicators"):
         with pytest.raises(SymbolNotFoundError):
@@ -126,6 +131,7 @@ def test_yfinance_and_news_no_data_are_404(monkeypatch):
 def test_missing_symbol_response_is_localized_on_detail_and_history(client, monkeypatch):
     ticker = SimpleNamespace(info={}, history=lambda **kwargs: pd.DataFrame())
     monkeypatch.setattr(yfinance_client.yf, "Ticker", lambda symbol: ticker)
+    monkeypatch.setattr(YFinanceClient, "_quotes", lambda self, symbols: {})
     for path in ("/stock/ZZZZNOTREAL", "/stock/ZZZZNOTREAL/history"):
         response = client.get(path)
         assert response.status_code == 404
@@ -141,6 +147,8 @@ def test_error_response_shape_and_retry_after(client, monkeypatch, caplog, statu
         raw, response=SimpleNamespace(status_code=status),
     )
     monkeypatch.setattr(yfinance_client.yf, "Ticker", Mock(side_effect=failure))
+    monkeypatch.setattr(YFinanceClient, "_quotes", lambda self, symbols: {})
+    monkeypatch.setattr(yfinance_client, "_network", lambda call: call())
     monkeypatch.setattr(errors.time, "sleep", Mock())
     for name, path in (
         ("quote", "/stock/AAPL"),

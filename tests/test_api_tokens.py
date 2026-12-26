@@ -118,6 +118,10 @@ def test_token_route_scope(client, users, monkeypatch):
         "currentPrice": 150, "regularMarketPrice": 150, "shortName": "Test stock", "currency": "USD",
         "quoteType": "EQUITY",
     }))
+    monkeypatch.setattr("app.clients.yfinance_client.YFinanceClient._quotes",
+                        lambda self, symbols: {symbol: {"regularMarketPrice": 150, "shortName": "Test stock",
+                                                        "currency": "USD", "quoteType": "EQUITY"}
+                                               for symbol in symbols})
     monkeypatch.setattr(stock_service, "get_history", AsyncMock(return_value={"symbol": "AAPL", "history": [
         {"date": f"2024-01-{day:02d}", "open": 100 + day, "high": 102 + day, "low": 99 + day,
          "close": 101 + day, "volume": 1000} for day in range(1, 13)

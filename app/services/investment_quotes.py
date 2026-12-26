@@ -32,4 +32,4 @@ async def cached_usd_jpy(db: AsyncSession) -> dict:
     row = await forex_service.read_cached_rate(forex_service.USD_JPY, db)
     if row is None:
         return {}
-    return {"rate": row.close, **CacheWindow(FOREX_TTL_SECONDS).metadata(row.cached_at)}
+    return {"rate": row.close, **CacheWindow(FOREX_TTL_SECONDS, forex_service.USD_JPY).metadata(row.cached_at)}

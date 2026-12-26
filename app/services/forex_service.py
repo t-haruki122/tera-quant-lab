@@ -41,7 +41,7 @@ async def read_cached_rate(pair: str, db: AsyncSession) -> StockPrice | None:
 @coalesce
 async def get_exchange_rate(pair: str, db: AsyncSession) -> dict:
     """指定された為替ペアの現在のレートを取得（キャッシュ優先）。"""
-    window = CacheWindow(FOREX_TTL_SECONDS)
+    window = CacheWindow(FOREX_TTL_SECONDS, pair)
     record = await read_cached_rate(pair, db)
     cached = None
     if record is not None and record.cached_at >= window.usable_since:

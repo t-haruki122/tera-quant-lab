@@ -28,6 +28,7 @@ from app.validation import shift_years
 logger = logging.getLogger(__name__)
 _JST = timezone(timedelta(hours=9))
 _DAY = timedelta(days=1)
+_MASTER_INTERVAL = timedelta(days=7)
 _EDGE_TOLERANCE = timedelta(days=7)
 _LEASE_KEY = "sync_lease"
 _LEASE_DURATION = timedelta(minutes=10)
@@ -234,7 +235,8 @@ async def sync_jquants(
                 raise JQuantsError("J-Quants の取得開始日は終了日以前にしてください")
             await _store_progress(lease, window_start=start.isoformat(), window_end=end.isoformat())
             async with JQuantsClient(settings, before_request=lease.before_request) as client:
-                if state.get("last_master_refresh") != today.isoformat():
+                refreshed = state.get("last_master_refresh")
+                if refreshed is None or today - date.fromisoformat(refreshed) >= _MASTER_INTERVAL:
                     await _refresh_master(client, lease, today)
                 await _fetch_dates(client, lease, state, today, start, end, dates_from, dates_to)
             await _store_progress(lease, last_error="")

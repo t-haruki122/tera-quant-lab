@@ -183,7 +183,7 @@ def serve(root):
     if os.environ["HOST"] != "127.0.0.1" or os.environ["DATABASE_URL"] != f"sqlite+aiosqlite:///{(root / 'app.db').as_posix()}":
         raise RuntimeError("Browser tests require loopback and the isolated app.db")
     block_external_network(root)
-    from app import database, main
+    from app import cache, database, main
     from app.config import Settings
     from app.models.db_models import EdinetDocument, EdinetFiler, SymbolDirectoryEntry
     from app.routers import edinet as edinet_router
@@ -198,6 +198,8 @@ def serve(root):
         valuation_history_service,
     )
 
+    # Cache expiry must not depend on the weekday the tests run on.
+    cache.closed_since = lambda *_args: False
     providers = Quotes(root)
     for service in (
         finance_service, forex_service, indicator_service, peer_service, profile_service,

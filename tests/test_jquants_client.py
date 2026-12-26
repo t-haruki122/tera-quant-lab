@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from datetime import date
+from itertools import pairwise
 
 import httpx
 import pytest
@@ -132,6 +133,31 @@ def test_limiter_is_shared_between_clients_and_serializes_every_request(mock_api
     assert all(sum(at <= latest <= at + 60 for latest in attempts) <= 2 for at in attempts)
 
 
+def test_requests_are_evenly_spaced_and_a_429_backs_off(mock_api, settings):
+    client, clock = mock_api
+    settings.jquants_requests_per_minute = 4
+    attempts = []
+
+    def handle(status):
+        def respond(_request):
+            attempts.append(clock.now)
+            return httpx.Response(status, json={"data": []})
+        return respond
+
+    async def scenario():
+        async with client(handle(200)) as api:
+            for _ in range(6):
+                await api.summaries(DAY)
+        assert [round(b - a, 2) for a, b in pairwise(attempts)] == [15] * 5
+        attempts.clear()
+        async with client(handle(429)) as api:
+            with pytest.raises(JQuantsError, match="429"):
+                await api.summaries(DAY)
+        assert [round(b - a) for a, b in pairwise(attempts)] == [120, 360]
+
+    asyncio.run(scenario())
+
+
 def test_errors_are_bounded_and_never_contain_key(mock_api, settings, caplog):
     client, clock = mock_api
     attempts = []
@@ -162,7 +188,7 @@ def test_errors_are_bounded_and_never_contain_key(mock_api, settings, caplog):
     with caplog.at_level(logging.DEBUG):
         asyncio.run(scenario())
         asyncio.run(echo_cursor())
-    assert len(attempts) == 3 and clock.delays[:2] == [1, 2]
+    assert len(attempts) == 3 and clock.delays[:2] == [15, 15]
     assert KEY not in caplog.text and KEY not in repr(settings)
     log = logging.LogRecord("test", logging.INFO, "", 0, "key=%s", (KEY,), None)
     assert TokenRedactingFormatter().format(log) == "key=[非表示]"

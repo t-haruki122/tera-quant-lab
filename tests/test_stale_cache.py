@@ -1,6 +1,5 @@
 import asyncio
 from datetime import timedelta
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -100,8 +99,11 @@ def test_stale_fallback_and_existing_errors(client, settings, monkeypatch, path,
 
 def test_forex_stale_fallback_survives_a_database_reopen_and_application_restart(monkeypatch, async_db, settings, caplog):
     monkeypatch.setattr(main, "settings", settings)
-    ticker = Mock(return_value=SimpleNamespace(info={"regularMarketPrice": 150}))
-    monkeypatch.setattr(yfinance_client.yf, "Ticker", ticker)
+    ticker = Mock(return_value={"USDJPY=X": {
+        "regularMarketPrice": 150, "regularMarketPreviousClose": 149,
+        "regularMarketTime": int(to_db().timestamp()), "exchangeTimezoneName": "UTC",
+    }})
+    monkeypatch.setattr(yfinance_client.YFinanceClient, "_quotes", lambda self, symbols: ticker(symbols))
     monkeypatch.setattr(errors.time, "sleep", Mock())
     expired = to_db() - timedelta(hours=2)
 
@@ -116,7 +118,7 @@ def test_forex_stale_fallback_survives_a_database_reopen_and_application_restart
         saved = first.get("/forex/usdjpy")
         assert saved.status_code == 200
         first.portal.call(expire_rate)
-    ticker.assert_called_once_with("USDJPY=X")
+    ticker.assert_called_once_with(("USDJPY=X",))
 
     raw = "Failed to connect to query2.finance.yahoo.com:443 over proxy 127.0.0.1"
     ticker.side_effect = CurlError(raw, code=7)

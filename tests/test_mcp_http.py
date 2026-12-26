@@ -87,6 +87,10 @@ def test_mcp_sdk_calls_and_concurrent_user_isolation(client, users, monkeypatch)
     monkeypatch.setattr("yfinance.Ticker", lambda symbol: SimpleNamespace(info={
         "quoteType": "EQUITY", "currentPrice": 185, "shortName": symbol, "trailingPE": 22, "priceToBook": 3,
     }))
+    monkeypatch.setattr("app.clients.yfinance_client.YFinanceClient._quotes",
+                        lambda self, symbols: {symbol: {"regularMarketPrice": 185, "regularMarketPreviousClose": 180,
+                                                        "shortName": symbol, "currency": "USD"}
+                                               for symbol in symbols})
 
     async def scenario():
         async with session(tokens[0]) as mcp:

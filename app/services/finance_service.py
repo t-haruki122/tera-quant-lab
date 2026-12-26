@@ -3,7 +3,7 @@
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.cache import CacheWindow, cached_response, upsert_cache
+from app.cache import CacheWindow, cached_response, provider_cached, upsert_cache
 from app.clients.yfinance_client import YFinanceClient
 from app.config import get_settings
 from app.models.db_models import CompanyProfile, Financial, StockPrice
@@ -12,6 +12,9 @@ from app.stats import stats
 from app.validation import currency_code
 
 _client = YFinanceClient()
+# The largest limits accepted by the API. Shorter requests use the same cached response.
+MAX_FINANCIAL_YEARS = 10
+MAX_DIVIDEND_YEARS = 60
 
 
 async def _cached_trading_currency(symbol: str, db: AsyncSession) -> str | None:
@@ -65,21 +68,18 @@ async def get_financials(symbol: str, db: AsyncSession) -> dict:
 
 @coalesce
 async def get_financial_history(symbol: str, db: AsyncSession, limit: int = 6) -> dict:
-    """過去の年次財務データを取得"""
-    symbol = symbol.upper()
-    # 財務履歴は呼び出し頻度が低く、銘柄ごとに件数も少ないため都度取得とする
-    # （必要に応じて将来DBキャッシュ化）
-    stats.log_api_call()
-    data = await fetch(_client.get_financial_history, symbol, limit=limit)
-    if not data.get("currency"):
-        data["currency"] = await _cached_trading_currency(symbol, db)
-    return data
+    """過去の年次財務データを取得（キャッシュ優先、7日）"""
+    data = await provider_cached(db, "financial_history", symbol, lambda: fetch(
+        _client.get_financial_history, symbol, limit=MAX_FINANCIAL_YEARS,
+    ))
+    currency = data.get("currency") or await _cached_trading_currency(symbol, db)
+    return {**data, "currency": currency, "history": data["history"][-limit:]}
 
 
 @coalesce
 async def get_dividend_history(symbol: str, db: AsyncSession, limit: int = 20) -> dict:
-    """過去の配当データ（1株配当・配当利回り）を取得"""
-    symbol = symbol.upper()
-    del db
-    stats.log_api_call()
-    return await fetch(_client.get_dividend_history, symbol, limit=limit)
+    """過去の配当データ（1株配当・配当利回り）を取得（キャッシュ優先、7日）"""
+    data = await provider_cached(db, "dividend_history", symbol, lambda: fetch(
+        _client.get_dividend_history, symbol, limit=MAX_DIVIDEND_YEARS,
+    ))
+    return {**data, "history": data["history"][-limit:]}

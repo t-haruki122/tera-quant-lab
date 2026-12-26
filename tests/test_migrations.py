@@ -34,9 +34,10 @@ def test_fresh_startup_and_second_upgrade_are_idempotent(async_db):
                 "alembic_version", "api_stats_daily", "symbol_directory", "api_tokens",
                 "jq_issues", "jq_fin_summaries", "jq_sync_state", "fund_navs", "portfolio_snapshots",
                 "edinet_documents", "edinet_filers", "edinet_sync_state",
+                    "provider_cache",
             }
             assert set(tables) == set(LegacyBase.metadata.tables) | added
-            assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0015"
+            assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0016"
             columns = await connection.run_sync(lambda conn: inspect(conn).get_columns("users"))
             token_version = next(column for column in columns if column["name"] == "token_version")
             assert not token_version["nullable"]

@@ -15,11 +15,13 @@ from app.cache import (
     stale_fields,
     upsert_cache,
     upsert_cache_rows,
+    write_provider_cache,
 )
 from app.clients.yfinance_client import YFinanceClient
 from app.config import get_settings
+from app.exceptions import SymbolNotFoundError
 from app.market_indicators import BY_SYMBOL, USD_JPY_SYMBOL
-from app.models.db_models import StockPrice
+from app.models.db_models import ProviderCache, StockPrice
 from app.services import forex_service
 from app.singleflight import coalesce, fetch
 from app.stats import stats
@@ -27,6 +29,9 @@ from app.timeutil import utc_iso, utcnow
 from app.validation import shift_years
 
 _client = YFinanceClient()
+# One download covers every chart period up to two years with indicator warm-up, and the risk periods.
+HISTORY_DOWNLOAD_DAYS = 6 * 366
+HISTORY_MISSING_TTL = timedelta(hours=1)
 
 
 def _calculate_sma(closes: list[float], period: int) -> list[float | None]:
@@ -203,7 +208,7 @@ async def read_cached_usd_jpy_quote(db: AsyncSession) -> dict | None:
         return None
     return {
         **_usd_jpy_quote(forex_service.cached_rate(record)),
-        **CacheWindow(FOREX_TTL_SECONDS).metadata(record.cached_at),
+        **CacheWindow(FOREX_TTL_SECONDS, forex_service.USD_JPY).metadata(record.cached_at),
     }
 
 
@@ -212,7 +217,7 @@ async def get_current_price(symbol: str, db: AsyncSession) -> dict:
     """現在の株価を取得（キャッシュ優先）"""
     if symbol == USD_JPY_SYMBOL:
         return _usd_jpy_quote(await forex_service.get_exchange_rate(forex_service.USD_JPY, db))
-    window = CacheWindow(get_settings().cache_ttl_current_price)
+    window = CacheWindow(get_settings().cache_ttl_current_price, symbol)
     record = await db.scalar(quote_query(symbol).where(StockPrice.cached_at >= window.usable_since))
     cached = (record.cached_at, cached_quote(record)) if record is not None else None
     # Release the read session before the shared refresh opens its write session.
@@ -301,10 +306,17 @@ async def get_history(
 
     records: list[dict] = []
     metadata = {}
-    window = CacheWindow(get_settings().cache_ttl_history)
+    window = CacheWindow(get_settings().cache_ttl_history, symbol)
     end_day = min(date.fromisoformat(end_date), utcnow().date()) if end_date and source_interval == "1d" else None
     fetch_end_date = end_day.isoformat() if end_day is not None else end_date
     cached_records: list[StockPrice] = []
+    # The start and time of the last download through today, or a null payload when there was no data.
+    tracked = source_interval == "1d" and fetch_start_date is not None
+    download = await db.get(ProviderCache, ("history", symbol)) if tracked else None
+    downloaded_at = download.cached_at if download is not None else None
+    covered_start: str | None = download.payload["start"] if download is not None and download.payload else None
+    if downloaded_at is not None and covered_start is None and window.now - downloaded_at < HISTORY_MISSING_TTL:
+        raise SymbolNotFoundError(symbol)
 
     if source_interval == "1d":
         stmt = (
@@ -326,27 +338,46 @@ async def get_history(
             stmt = stmt.where(StockPrice.timestamp <= datetime.combine(end_day, datetime.min.time()))
 
         cached_records = list((await db.scalars(stmt)).all())
-        fresh = [row for row in cached_records if row.cached_at >= window.fresh_since]
-        if _has_cached_history(fresh, fetch_start_date, min_cached_bars):
+        fresh_times = {value for value in {row.cached_at for row in cached_records} if window.is_fresh(value)}
+        fresh = [row for row in cached_records if row.cached_at in fresh_times]
+        # A download from an earlier start also proves that no older bars exist, e.g. before a listing.
+        covered = (downloaded_at is not None and window.is_fresh(downloaded_at)
+                   and covered_start is not None and fetch_start_date is not None and covered_start <= fetch_start_date)
+        if (covered and (fresh or not cached_records)) or _has_cached_history(fresh, fetch_start_date, min_cached_bars):
             stats.log_cache_hit()
             records = _history_rows(fresh)
+            if not records:
+                raise SymbolNotFoundError(symbol)
 
     if not records:
+        # Yahoo needs one request for any length, so ask once for everything other views will need.
+        download_start, download_end = fetch_start_date, fetch_end_date
+        if tracked and fetch_start_date is not None:
+            floor = (utcnow().date() - timedelta(days=HISTORY_DOWNLOAD_DAYS)).isoformat()
+            download_start, download_end = min(fetch_start_date, covered_start or fetch_start_date, floor), None
         stats.log_api_call()
         try:
-            records = await fetch(_client.get_history, symbol, fetch_start_date, fetch_end_date, source_interval)
+            records = await fetch(_client.get_history, symbol, download_start, download_end, source_interval)
+        except SymbolNotFoundError:
+            if tracked:
+                await write_provider_cache(db, "history", symbol, None)
+                await db.commit()
+            raise
         except PROVIDER_FAILURES as error:
             # An older cache can cover the requested dates with fewer bars for warming up indicators.
-            if not allows_stale(error) or not _has_cached_history(cached_records, start_date, min_cached_bars):
+            usable = _has_cached_history(cached_records, start_date, min_cached_bars) or (
+                bool(cached_records) and covered_start is not None and start_date is not None and covered_start <= start_date
+            )
+            if not allows_stale(error) or not usable:
                 raise
             cached_at = min(row.cached_at for row in cached_records)
-            if cached_at >= window.fresh_since:
+            if window.is_fresh(cached_at) or cached_at < window.stale_since:
                 raise
             records = _history_rows(cached_records)
             metadata = stale_fields(f"history:{symbol}", cached_at, error)
         else:
             if source_interval == "1d":
-                await upsert_cache_rows(db, StockPrice, [
+                cached_at = await upsert_cache_rows(db, StockPrice, [
                     {
                         "symbol": symbol,
                         "interval": "1d",
@@ -359,7 +390,13 @@ async def get_history(
                     }
                     for row in records
                 ])
+                if tracked and records:
+                    await write_provider_cache(db, "history", symbol, {"start": download_start}, cached_at)
                 await db.commit()
+            if tracked and fetch_start_date is not None:
+                records = [row for row in records if fetch_start_date <= row["date"] <= (fetch_end_date or row["date"])]
+                if not records:
+                    raise SymbolNotFoundError(symbol)
 
     # 1wk/1moは日次データから再集計する
     if requested_interval in {"1wk", "1mo"}:

@@ -47,6 +47,9 @@ def test_utc_helpers_and_client_timestamp_compatibility(monkeypatch):
     monkeypatch.setattr(yfinance_client, "utc_iso", lambda: utc_iso(value))
     ticker = Mock(info={"currentPrice": 1, "regularMarketPrice": 2})
     monkeypatch.setattr(yfinance_client.yf, "Ticker", lambda symbol: ticker)
+    monkeypatch.setattr(yfinance_client.YFinanceClient, "_quotes", lambda self, symbols: {
+        symbol: {"regularMarketPrice": 2, "regularMarketPreviousClose": 1} for symbol in symbols
+    })
     assert yfinance_client.YFinanceClient().get_current_price("aapl")["timestamp"] == utc_iso(value)
     assert yfinance_client.YFinanceClient().get_exchange_rate("usdjpy=x")["timestamp"] == utc_iso(value)
 
@@ -55,6 +58,9 @@ def test_quote_client_returns_utc_market_time_and_exchange_session_date(monkeypa
     clock = datetime(2026, 11, 26, 23, 30, tzinfo=UTC)
     info = {"regularMarketPrice": 120, "regularMarketTime": int(clock.timestamp()), "exchangeTimezoneName": "Pacific/Auckland"}
     monkeypatch.setattr(yfinance_client.yf, "Ticker", lambda _: SimpleNamespace(info=info))
+    monkeypatch.setattr(yfinance_client.YFinanceClient, "_quotes", lambda self, symbols: {
+        symbol: info for symbol in symbols
+    })
     client = yfinance_client.YFinanceClient()
     result = client.get_current_price("nzx.nz")
     assert result["market_time"] == "2026-11-26T23:30:00Z"

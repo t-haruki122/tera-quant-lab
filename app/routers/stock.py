@@ -125,7 +125,7 @@ async def get_financials(symbol: Symbol, db: AsyncSession = Depends(get_db)):
 )
 async def get_financial_history(
     symbol: Symbol,
-    limit: int = Query(6, ge=1, le=10, description="取得する年次データ件数"),
+    limit: int = Query(6, ge=1, le=finance_service.MAX_FINANCIAL_YEARS, description="取得する年次データ件数"),
     db: AsyncSession = Depends(get_db),
 ):
     """過去の財務情報を取得"""
@@ -141,7 +141,7 @@ async def get_financial_history(
 )
 async def get_dividend_history(
     symbol: Symbol,
-    limit: int = Query(20, ge=1, le=60, description="取得する配当履歴件数"),
+    limit: int = Query(20, ge=1, le=finance_service.MAX_DIVIDEND_YEARS, description="取得する配当履歴件数"),
     db: AsyncSession = Depends(get_db),
 ):
     """過去の配当情報を取得"""

@@ -125,7 +125,7 @@ def test_upserts_refresh_and_retention_never_purges_user_tables(monkeypatch, asy
             key = str(session.bind.url)
             monkeypatch.setitem(cache._last_purge, key, cache._last_purge[key] - 3601)
             await cache.purge_cache(session)
-            assert execute.call_count == len(cache.CACHE_KEYS)
+            assert execute.call_count == len(cache.CACHE_KEYS) + 1
             await session.commit()
         await engine.dispose()
 
@@ -196,7 +196,7 @@ def test_service_failure_is_shared_and_all_parameters_are_part_of_key(monkeypatc
     failure = RuntimeError("upstream failure")
     fake = Mock(side_effect=failure)
     monkeypatch.setattr(stock_service._client, "get_current_price", fake)
-    history = Mock(side_effect=lambda symbol, limit: {"symbol": symbol, "history": [limit]})
+    history = Mock(side_effect=lambda symbol, limit: {"symbol": symbol, "history": list(range(limit))})
     monkeypatch.setattr(finance_service._client, "get_financial_history", history)
 
     async def scenario():
@@ -216,8 +216,9 @@ def test_service_failure_is_shared_and_all_parameters_are_part_of_key(monkeypatc
                 return await finance_service.get_financial_history("aapl", session, limit=limit)
 
         results = await asyncio.gather(*(financial(limit) for limit in [6] * 10 + [8] * 10))
-        assert [result["history"] for result in results] == [[6]] * 10 + [[8]] * 10
-        assert history.call_count == 2
+        assert [result["history"] for result in results[:10]] == [list(range(4, 10))] * 10
+        assert [result["history"] for result in results[10:]] == [list(range(2, 10))] * 10
+        assert history.call_count == 1
         assert flight.pending == 0
         await engine.dispose()
 

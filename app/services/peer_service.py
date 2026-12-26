@@ -4,19 +4,27 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
 from statistics import median
-from weakref import WeakKeyDictionary
 
 from sqlalchemy import case, func, select
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.cache import PROVIDER_FAILURES, CacheWindow
+from app.cache import PROVIDER_FAILURES, CacheWindow, write_provider_cache
 from app.clients.yfinance_client import YFinanceClient
 from app.config import get_settings
 from app.exceptions import SymbolNotFoundError
 from app.market_indicators import is_non_company
-from app.models.db_models import CompanyProfile, Indicator, JQFinSummary, JQIssue, StockPrice, SymbolDirectoryEntry
+from app.models.db_models import (
+    CompanyProfile,
+    Indicator,
+    JQFinSummary,
+    JQIssue,
+    ProviderCache,
+    StockPrice,
+    SymbolDirectoryEntry,
+)
 from app.schemas.valuation import MetricDirection, PeerCompany, PeerComparison, PeerMetric, SectorSource
 from app.services import forex_service
+from app.services.investment_quotes import Bind
 from app.services.jquants_sync import today_jst
 from app.services.valuation_math import (
     finite,
@@ -31,6 +39,7 @@ from app.services.valuation_math import (
 )
 from app.singleflight import fetch, flight
 from app.stats import stats
+from app.timeutil import to_db
 
 _client = YFinanceClient()
 _MIN_COUNT = 5
@@ -46,9 +55,6 @@ _YAHOO_METRICS: tuple[tuple[str, str, MetricDirection], ...] = (
     ("roe", "ROE", "better"), ("profit_margin", "利益率", "better"), *_PRICE_METRICS,
 )
 _FALLBACK_NOTE = "J-Quants 未設定のため、取得済み銘柄のみで比較しています"
-_sector_prices: WeakKeyDictionary[AsyncEngine | AsyncConnection, dict[str, tuple[date, dict[str, float]]]] = (
-    WeakKeyDictionary()
-)
 
 
 @dataclass
@@ -115,22 +121,28 @@ async def _cached_prices(db: AsyncSession, symbols: tuple[str, ...]) -> dict[str
     ) if (price := positive(value)) is not None}
 
 
-async def _batch_prices(sector: str, missing: tuple[str, ...], db: AsyncSession) -> dict[str, float]:
-    bind = db.bind
-    assert bind is not None
-    cache = _sector_prices.setdefault(bind, {})
-    day = today_jst()
+async def _batch_prices(sector: str, missing: tuple[str, ...], bind: Bind) -> dict[str, float]:
+    """Fetch a sector's prices once per day. Retry a failed attempt after an hour."""
+    day = today_jst().isoformat()
 
     async def once() -> dict[str, float]:
-        if (entry := cache.get(sector)) and entry[0] == day:
-            return entry[1]
-        stats.log_api_call()
-        try:
-            prices = await fetch(_client.get_batch_closes, missing)
-        except (*PROVIDER_FAILURES, SymbolNotFoundError):
-            prices = {}
-        cache[sector] = (day, prices)
-        return prices
+        async with AsyncSession(bind=bind) as db:
+            row = await db.get(ProviderCache, ("peer_prices", sector))
+            if row is not None and row.payload and row.payload["day"] == day and (
+                not row.payload["failed"] or to_db() - row.cached_at < timedelta(hours=1)
+            ):
+                stats.log_cache_hit()
+                return row.payload["prices"]
+            await db.rollback()
+            stats.log_api_call()
+            failed = False
+            try:
+                prices = await fetch(_client.get_batch_closes, missing)
+            except (*PROVIDER_FAILURES, SymbolNotFoundError):
+                prices, failed = {}, True
+            await write_provider_cache(db, "peer_prices", sector, {"day": day, "prices": prices, "failed": failed})
+            await db.commit()
+            return prices
 
     return await flight.run(("peer_sector_prices", bind, sector, day), once)
 
@@ -164,8 +176,9 @@ async def _jp_comparison(symbol: str, db: AsyncSession, prices: bool) -> PeerCom
     quote_prices = await _cached_prices(db, symbols) if prices else {}
     missing = tuple(ticker for ticker in symbols if ticker not in quote_prices)
     if prices and missing:
+        bind = db.bind
         await db.rollback()
-        quote_prices = {**await _batch_prices(sector, missing, db), **quote_prices}
+        quote_prices = {**await _batch_prices(sector, missing, bind), **quote_prices}
         if any(ticker not in quote_prices for ticker in missing):
             notes.append("株価を取得できない銘柄は株価を使う指標の集計から除外しています。")
     companies: list[_Company] = []

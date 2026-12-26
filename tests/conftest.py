@@ -53,6 +53,14 @@ def no_network(monkeypatch):
     from curl_cffi import requests as curl_requests
     from gnews import GNews
 
+    from app import cache
+    from app.clients import yfinance_client
+
+    yfinance_client._reset_state()
+    monkeypatch.setattr(yfinance_client.time, "sleep", lambda _seconds: None)
+    # Cache expiry must not depend on the weekday the tests run on. Tests of closed markets opt in.
+    monkeypatch.setattr(cache, "closed_since", lambda *_args: False)
+
     # asyncio uses a loopback socketpair on Windows. Allow only literal loopback
     # socket addresses for that internal wakeup mechanism; HTTP remains blocked.
     def guard(original):

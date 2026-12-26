@@ -61,9 +61,8 @@ def test_jpx_comparison_ranks_and_batches_only_missing_prices_once_per_sector_da
         _price(symbols[1], day, 100),
     ))
     _seed(client, *rows)
-    download = Mock(return_value=pd.DataFrame({("Close", s): [200 + i * 10, float("nan")]
-                                              for i, s in enumerate(symbols[2:])}))
-    monkeypatch.setattr("yfinance.download", download)
+    download = Mock(return_value={symbol: 200 + i * 10 for i, symbol in enumerate(symbols[2:])})
+    monkeypatch.setattr(peer_service._client, "get_batch_closes", download)
     cheap = client.get(f"/stock/{symbols[0]}/peers?prices=false").json()
     assert cheap["sector_name"] == "電気機器" and cheap["sector_source"] == "jpx33"
     assert cheap["peer_count"] == 7 and "12 週間遅れ" in cheap["notes"][0]
@@ -93,9 +92,7 @@ def test_jpx_comparison_ranks_and_batches_only_missing_prices_once_per_sector_da
     by_symbol = {peer["symbol"]: peer for peer in complete["peers"]}
     assert by_symbol[symbols[5]]["per"] is None and by_symbol[symbols[5]]["pbr"] > 0
     assert by_symbol[symbols[6]]["pbr"] is None and by_symbol[symbols[6]]["per"] > 0
-    download.assert_called_once()
-    assert download.call_args.args == (symbols[2:],)
-    assert download.call_args.kwargs["period"] == "5d" and not download.call_args.kwargs["threads"]
+    download.assert_called_once_with(tuple(symbols[2:]))
     day += timedelta(days=1)
     assert client.get(f"/stock/{symbols[1]}/peers").status_code == 200
     assert download.call_count == 2
@@ -158,7 +155,7 @@ def test_jp_valuation_history_merges_sources_and_uses_history_service_for_missin
     assert data["current"] == {"per": 14, "pbr": 1.5, "mix_index": 21}
     history.assert_awaited_once()
     assert history.call_args.args[2:] == ("2021-03-31", "2021-04-07")
-    ticker.assert_called_once_with("7203.T")
+    assert ticker.call_count == 2
 
 
 @pytest.mark.parametrize(("symbol", "statement"), [("AAPL", "USD"), ("TM", "JPY")])
@@ -180,7 +177,7 @@ def test_yahoo_valuation_history_requires_cached_historical_fx_for_adr(client, m
     else:
         assert first["per"] == 1 and second["per"] == 2
     assert client.get(url).json() == data
-    ticker.assert_called_once_with(symbol)
+    assert ticker.call_count == 2
 
 
 def test_valuation_routes_validate_symbols_and_allow_read_tokens(client, users):

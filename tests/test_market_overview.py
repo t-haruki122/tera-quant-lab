@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import update
 
 from app import database
+from app.clients.yfinance_client import YFinanceClient
 from app.exceptions import ExternalAPIError, SymbolNotFoundError
 from app.market_indicators import INDICATORS
 from app.models.db_models import StockPrice
@@ -43,6 +44,11 @@ def market_provider(monkeypatch):
 
     provider = Mock(side_effect=ticker)
     monkeypatch.setattr("yfinance.Ticker", provider)
+
+    def quotes(self, symbols):
+        return {symbol: provider(symbol).info for symbol in symbols}
+
+    monkeypatch.setattr(YFinanceClient, "_quotes", quotes)
     return provider, ticker
 
 

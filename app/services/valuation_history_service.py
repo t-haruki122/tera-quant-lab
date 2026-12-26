@@ -3,12 +3,11 @@
 from datetime import date, datetime, time, timedelta
 from statistics import median
 from typing import Any
-from weakref import WeakKeyDictionary
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.cache import PROVIDER_FAILURES, CacheWindow
+from app.cache import PROVIDER_FAILURES, CacheWindow, provider_cached
 from app.clients.yfinance_client import YFinanceClient
 from app.config import get_settings
 from app.exceptions import SymbolNotFoundError
@@ -28,7 +27,6 @@ from app.services.valuation_math import (
     valuation,
 )
 from app.singleflight import coalesce, fetch
-from app.stats import stats
 from app.timeutil import utcnow
 from app.validation import currency_code
 
@@ -36,23 +34,6 @@ _client = YFinanceClient()
 _MAX_YEARS = 5
 _TRADING_WINDOW = timedelta(days=7)
 _PRICE_CONTEXT = timedelta(days=14)
-_statements: WeakKeyDictionary[AsyncEngine | AsyncConnection, dict[str, tuple[date, dict[str, Any]]]] = (
-    WeakKeyDictionary()
-)
-
-
-async def _yahoo_statements(symbol: str, db: AsyncSession, today: date) -> dict[str, Any]:
-    bind = db.bind
-    assert bind is not None
-    cache = _statements.setdefault(bind, {})
-    if (entry := cache.get(symbol)) and entry[0] == today:
-        return entry[1]
-    stats.log_api_call()
-    data = await fetch(_client.get_annual_valuation_statements, symbol)
-    if symbol not in cache and len(cache) >= 256:
-        del cache[next(iter(cache))]
-    cache[symbol] = (today, data)
-    return data
 
 
 async def _fiscal_points(symbol: str, db: AsyncSession, today: date, notes: list[str]) -> tuple[list[ValuationPoint], str | None]:
@@ -69,7 +50,9 @@ async def _fiscal_points(symbol: str, db: AsyncSession, today: date, notes: list
     yahoo: dict[str, Any] = {}
     if len(points) < _MAX_YEARS:
         try:
-            yahoo = await _yahoo_statements(symbol, db, today)
+            yahoo = await provider_cached(db, "valuation_statements", symbol, lambda: fetch(
+                _client.get_annual_valuation_statements, symbol,
+            ))
         except (*PROVIDER_FAILURES, SymbolNotFoundError):
             notes.append("Yahoo Finance の年次財務データを取得できませんでした。")
         first_jq = min((p.period_end.replace(day=1) for p in points), default=None)
@@ -145,7 +128,7 @@ async def _current_ratios(symbol: str, db: AsyncSession) -> ValuationRatios:
     indicator = await db.scalar(select(Indicator).where(Indicator.symbol == symbol))
     window = CacheWindow(get_settings().cache_ttl_history)
     data = indicator_service.cached_indicators(indicator) if indicator and indicator.cached_at >= window.usable_since else {}
-    if indicator is None or indicator.cached_at < window.fresh_since:
+    if indicator is None or not window.is_fresh(indicator.cached_at):
         await db.rollback()
         try:
             data = await indicator_service.get_indicators(symbol, db)

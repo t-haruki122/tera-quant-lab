@@ -98,7 +98,7 @@ class FinancialHistoryEntry(BaseModel):
     net_income: int | None = None
 
 
-class FinancialHistoryResponse(BaseModel):
+class FinancialHistoryResponse(CachedResponse):
     """過去財務情報レスポンス"""
     symbol: str
     currency: str | None = Field(default=None, description="売上高・純利益の財務報告通貨。不明なら取引通貨")
@@ -113,7 +113,7 @@ class DividendHistoryEntry(BaseModel):
     year_end_close: float | None = None
 
 
-class DividendHistoryResponse(BaseModel):
+class DividendHistoryResponse(CachedResponse):
     """過去配当情報レスポンス"""
     symbol: str
     history: list[DividendHistoryEntry]
